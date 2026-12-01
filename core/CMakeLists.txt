@@ -1,0 +1,15 @@
+add_library(drivecore
+    src/RigidBody.cpp
+    src/Suspension.cpp
+    src/Vehicle.cpp
+    src/Simulation.cpp
+)
+
+target_include_directories(drivecore PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
+target_compile_features(drivecore PUBLIC cxx_std_20)
+
+if(MSVC)
+    target_compile_options(drivecore PRIVATE /W4 /permissive- /fp:precise)
+else()
+    target_compile_options(drivecore PRIVATE -Wall -Wextra -Wpedantic)
+endif()

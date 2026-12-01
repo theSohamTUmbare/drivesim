@@ -1,0 +1,6 @@
+add_executable(drivecore_tests test_main.cpp)
+target_link_libraries(drivecore_tests PRIVATE drivecore)
+if(MSVC)
+    target_compile_options(drivecore_tests PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME drivecore_tests COMMAND drivecore_tests)

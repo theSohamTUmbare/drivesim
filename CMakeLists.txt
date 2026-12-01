@@ -15,6 +15,9 @@ add_subdirectory(core)
 add_subdirectory(loader)
 set(DRIVE_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
 
+# Standard test procedures with a robot driver, and the drive_proving report tool.
+add_subdirectory(proving)
+
 if(DRIVE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)

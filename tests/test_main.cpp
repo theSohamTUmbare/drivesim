@@ -15,6 +15,7 @@
 #include "drive/Simulation.h"
 #include "drive/Vehicle.h"
 #include "drive/load/CarLoader.h"
+#include "drive/proving/Proving.h"
 
 using namespace drive;
 
@@ -752,6 +753,58 @@ TEST(steering_goes_light_at_the_limit) {
     EXPECT_TRUE(peak.Fy > mid.Fy);                    // more cornering force at the limit...
     EXPECT_TRUE(mid.trail * mid.Fy > 0.0);            // ...but the aligning torque that was there
     EXPECT_NEAR(peak.trail * peak.Fy, 0.0, 1e-9);     // has faded away: the steering goes light
+}
+
+// ---------------------------------------------------------------- proving ground
+TEST(proving_acceleration_agrees_with_the_physics_test) {
+    const proving::AccelerationResult r = proving::runAcceleration(VehicleParams{});
+    EXPECT_NEAR(r.t0to100, 8.49, 0.1); // same car, same physics as automatic_gearbox_drives_through_the_gears
+    EXPECT_TRUE(r.quarterMile > r.t0to100 && r.trapSpeed > 100.0);
+    EXPECT_TRUE(r.t80to120 > 0.0);
+}
+
+TEST(proving_braking_distance_matches_its_own_deceleration) {
+    const VehicleParams p;
+    const proving::BrakingResult stamp = proving::runBraking(p, proving::BrakeStyle::Stamp);
+    const double v0 = 100.0 / 3.6;
+    EXPECT_NEAR(stamp.meanDecelG, v0 * v0 / (2.0 * stamp.distance) / kG, 1e-9);
+    EXPECT_TRUE(stamp.wheelsLocked);
+    EXPECT_TRUE(stamp.distance > 40.0 && stamp.distance < 55.0);
+    EXPECT_TRUE(stamp.drift < 0.05); // a symmetric car stops dead straight
+}
+
+TEST(proving_threshold_braking_beats_locking_with_good_brake_balance) {
+    VehicleParams p;
+    p.brakeTorqueRear = 1400.0; // near the balance where both axles peak together
+    const auto stamp = proving::runBraking(p, proving::BrakeStyle::Stamp);
+    const auto threshold = proving::runBraking(p, proving::BrakeStyle::Threshold);
+    EXPECT_TRUE(threshold.distance < stamp.distance - 1.5);
+    EXPECT_TRUE(!threshold.wheelsLocked);
+}
+
+TEST(proving_skidpad_is_consistent_and_ranks_grip) {
+    const proving::SkidpadResult base = proving::runSkidpad(VehicleParams{});
+    VehicleParams grippy;
+    grippy.wheelFront.tire.muLat = grippy.wheelRear.tire.muLat = 1.10;
+    const proving::SkidpadResult more = proving::runSkidpad(grippy);
+    // Lateral acceleration on a circle is v^2 / R.
+    const double v = base.speedKmh / 3.6;
+    EXPECT_NEAR(base.maxLatG, v * v / base.radius / kG, 0.03);
+    EXPECT_TRUE(base.maxLatG > 0.7 && base.maxLatG < 1.0);
+    EXPECT_TRUE(more.maxLatG > base.maxLatG + 0.03);
+    EXPECT_TRUE(base.steerDeg > base.ackermannDeg); // a road car understeers
+}
+
+TEST(proving_dyno_matches_the_engine_part) {
+    const VehicleParams p;
+    const proving::DynoResult r = proving::runDyno(p);
+    double best = 0.0;
+    for (double rpm = 1000.0; rpm <= p.drivetrain.engine.redlineRpm; rpm += 250.0)
+        best = std::max(best, p.drivetrain.engine.torqueCurve(rpm) * rpm * 2.0 * kPi / 60.0 / 1000.0);
+    EXPECT_NEAR(r.peakPowerKw, best, 1e-9);
+    EXPECT_NEAR(r.peakTorqueNm, 200.0, 1e-9);
+    // At the tires, part of the power goes into spinning up the engine and wheels.
+    EXPECT_TRUE(r.peakWheelPowerKw < r.peakPowerKw && r.peakWheelPowerKw > 0.8 * r.peakPowerKw);
 }
 
 // ----------------------------------------------------------------

@@ -20,10 +20,11 @@ core/            the physics library (no rendering, no engine code)
     Vehicle.h    body + 4 wheels + drivetrain, Ackermann steering, brakes, drag
     Simulation.h fixed-timestep driver (1 kHz), decoupled from frame rate
 loader/          reads car + part files into the core's structs (strict, unit-checked)
+proving/         proving ground: robot-driven test procedures + drive_proving report tool
 data/            cars/ and parts/: every car is a file that lists its parts
-tests/           validation: 34 tests against analytic results and the part files
+tests/           validation: 39 tests against analytic results and the part files
 viz/             raylib debug visualizer: drivable, gears, rpm, friction circles, telemetry
-docs/            model write-ups: tire-model.md, parts-and-drivetrain.md, suspension.md
+docs/            model write-ups: tire-model.md, parts-and-drivetrain.md, suspension.md, proving-ground.md
 ```
 
 ## Conventions
@@ -78,7 +79,8 @@ Make your own by copying a car file and swapping or overriding parts
 5. ~~Parts as data files + strict loader~~ ✅
 6. ~~Drivetrain: torque curve → clutch → gearbox → differential (open / LSD / locked), auto gearbox~~ ✅
 7. ~~Unsprung mass + tire vertical stiffness, anti-roll bars, roll centres, camber, aligning torque~~ ✅
-8. Proving ground: skidpad, lane change, braking, dyno; validation against real-car data
-9. Heightfield terrain + road surfaces with per-surface grip
-10. Engine designer: bore, stroke, cams → torque curve; fuel consumption
-11. R&D: soft-body node-beam chassis
+8. ~~Proving ground: acceleration, braking, skidpad, dyno~~ ✅ (lane change next)
+9. Drivetrain losses, ABS + brake balance as parts, real-car reference data
+10. Heightfield terrain + road surfaces with per-surface grip
+11. Engine designer: bore, stroke, cams → torque curve; fuel consumption
+12. R&D: soft-body node-beam chassis

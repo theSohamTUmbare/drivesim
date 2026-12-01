@@ -50,12 +50,26 @@ struct TireParams {
     double lowSpeedSlipLimit = 3.0;  // max normalised deflection when nearly stopped
 
     double rollingResistance = 0.012; // Crr, typical passenger tire on asphalt
+
+    // The tire as a spring: the sidewalls and air carry the load.
+    double verticalStiffness = 200000.0; // N/m
+    double verticalDamping = 150.0;      // N·s/m
+
+    // A leaning tire pushes toward the side it leans to (camber thrust), as a
+    // fraction of what the same angle of slip would give. Radial tires: ~0.1-0.2.
+    double camberThrustRatio = 0.12;
+
+    // Pneumatic trail: the cornering force acts this far behind the contact
+    // centre at small slip, giving the self-aligning torque. It shrinks to
+    // zero as the tire reaches its limit, which is why steering goes light.
+    double pneumaticTrail = 0.035; // m
 };
 
 struct TireForce {
     double Fx = 0.0;    // N, + = forward  (along wheel heading)
     double Fy = 0.0;    // N, + = left     (sign follows slip angle)
     double usage = 0.0; // 0..1 fraction of the friction ellipse in use
+    double trail = 0.0; // m behind the contact centre where Fy acts
 };
 
 // Steady-state tire: slip in, force out. Transient behaviour (relaxation) lives in Wheel.
@@ -66,7 +80,8 @@ public:
     // slipRatio:     + = driving (tire turning faster than the road)
     // tanSlipAngle:  + = tire pointed left of its travel direction (force pushes left)
     // Fz:            normal load, N
-    TireForce forces(double slipRatio, double tanSlipAngle, double Fz) const;
+    // leanLeft:      rad the wheel leans toward its left, relative to the road
+    TireForce forces(double slipRatio, double tanSlipAngle, double Fz, double leanLeft = 0.0) const;
 
     // mu multiplier from load sensitivity.
     double loadFactor(double Fz) const;

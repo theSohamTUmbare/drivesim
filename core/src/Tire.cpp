@@ -37,16 +37,20 @@ double TireModel::loadFactor(double Fz) const {
     return std::max(0.2, 1.0 - m_p.loadSensitivity * (Fz / m_p.nominalLoad - 1.0));
 }
 
-TireForce TireModel::forces(double slipRatio, double tanSlipAngle, double Fz) const {
+TireForce TireModel::forces(double slipRatio, double tanSlipAngle, double Fz, double leanLeft) const {
     TireForce out;
     if (Fz <= 0.0) return out;
+
+    // Camber acts like extra slip angle toward the lean, so camber thrust
+    // shares the same grip budget and saturates with it.
+    const double tanEff = tanSlipAngle + m_p.camberThrustRatio * leanLeft;
 
     // Combined slip by normalisation: each slip is measured relative to its own
     // peak, so s = 1 means "at the limit" in any direction. One magnitude drives
     // both curves, and the force is split along the slip direction. This yields a
     // friction *ellipse*: you can't have full braking and full cornering at once.
     const double sx = slipRatio / m_p.peakSlipRatio;
-    const double sy = tanSlipAngle / m_tanPeakAngle;
+    const double sy = tanEff / m_tanPeakAngle;
     const double s = std::sqrt(sx * sx + sy * sy);
 
     const double grip = Fz * loadFactor(Fz);
@@ -66,6 +70,8 @@ TireForce TireModel::forces(double slipRatio, double tanSlipAngle, double Fz) co
     out.Fx = maxX * ratioX * sx;
     out.Fy = maxY * ratioY * sy;
     out.usage = std::sqrt((out.Fx / maxX) * (out.Fx / maxX) + (out.Fy / maxY) * (out.Fy / maxY));
+    // Pneumatic trail fades linearly to zero at the limit (s = 1).
+    out.trail = m_p.pneumaticTrail * std::max(0.0, 1.0 - s);
     return out;
 }
 

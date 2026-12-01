@@ -266,6 +266,10 @@ TireParams readTire(const Part& p) {
     t.relaxLengthLong = f.num("relax_length_long_m", 0.01, 2.0);
     t.relaxLengthLat = f.num("relax_length_lat_m", 0.01, 3.0);
     t.rollingResistance = f.num("rolling_resistance", 0.0, 0.1);
+    t.verticalStiffness = f.num("vertical_stiffness_n_per_m", 1e4, 5e6);
+    t.verticalDamping = f.num("vertical_damping_n_s_per_m", 0.0, 1e4);
+    t.camberThrustRatio = f.num("camber_thrust_ratio", 0.0, 1.0);
+    t.pneumaticTrail = f.num("pneumatic_trail_m", 0.0, 0.2);
     // Numerical low-speed aids: optional, sensible defaults.
     t.lowSpeedDampLong = f.num("low_speed_damping_long_s", 0.0, 0.05, t.lowSpeedDampLong);
     t.lowSpeedDampLat = f.num("low_speed_damping_lat_s", 0.0, 0.2, t.lowSpeedDampLat);
@@ -285,15 +289,23 @@ SuspensionParams readSuspension(const Part& p) {
     s.damperRebound = f.num("damper_rebound_n_s_per_m", 0, 1e5);
     s.maxCompression = f.num("max_compression_m", 0.01, 1.0);
     s.bumpStopRate = f.num("bump_stop_rate_n_per_m", 1e3, 1e7);
+    s.unsprungMass = f.num("unsprung_mass_kg", 1.0, 500.0);
+    s.antiRollBarRate = f.num("anti_roll_bar_n_per_m", 0.0, 1e6);
+    s.rollCenterHeight = f.num("roll_center_height_m", -0.5, 1.0);
+    s.staticCamber = f.num("static_camber_deg", -10.0, 10.0) * kDeg;
+    s.camberGain = f.num("camber_gain_deg_per_m", -200.0, 200.0) * kDeg;
     f.done();
     return s;
 }
 
-struct WheelSpec { double radius, inertia; };
+struct WheelSpec { double radius, inertia, mass; };
 WheelSpec readWheel(const Part& p) {
     Fields f(p.data, p.where);
     f.meta();
-    WheelSpec w{f.num("radius_m", 0.15, 0.8), f.num("spin_inertia_kgm2", 0.1, 20.0)};
+    WheelSpec w{};
+    w.radius = f.num("radius_m", 0.15, 0.8);
+    w.inertia = f.num("spin_inertia_kgm2", 0.1, 20.0);
+    w.mass = f.num("mass_kg", 1.0, 200.0);
     f.done();
     return w;
 }
@@ -354,6 +366,8 @@ VehicleParams readCar(const json& root, const std::string& source, const PartRes
     v.rear.wheelRadius = wr.radius;
     v.wheelFront.spinInertia = wf.inertia;
     v.wheelRear.spinInertia = wr.inertia;
+    v.wheelFront.mass = wf.mass;
+    v.wheelRear.mass = wr.mass;
     v.wheelFront.tire = readTire(part("tires_front", "tire"));
     v.wheelRear.tire = readTire(part("tires_rear", "tire"));
     car.done();

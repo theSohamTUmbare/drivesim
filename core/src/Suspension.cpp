@@ -1,54 +1,102 @@
 #include "drive/Suspension.h"
 
 #include <algorithm>
+#include <numbers>
 
 namespace drive {
 
-void Suspension::update(RigidBody& body, const Ground& ground, double /*dt*/) {
+namespace {
+constexpr double kDeg = std::numbers::pi / 180.0;
+}
+
+SuspensionParams defaultFrontSuspension() {
+    SuspensionParams p;
+    p.antiRollBarRate = 12000.0;
+    p.rollCenterHeight = 0.06;
+    p.staticCamber = -1.0 * kDeg;
+    p.camberGain = -10.0 * kDeg; // per metre of compression
+    return p;
+}
+
+SuspensionParams defaultRearSuspension() {
+    SuspensionParams p;
+    p.antiRollBarRate = 4000.0;
+    p.rollCenterHeight = 0.12;
+    p.staticCamber = -1.5 * kDeg;
+    p.camberGain = -20.0 * kDeg;
+    return p;
+}
+
+void Suspension::reset() {
+    state = {};
+    state.extension = params.restLength;
+}
+
+void Suspension::update(RigidBody& body, const Ground& ground, double dt, const UnsprungInputs& in) {
     const Vec3 mount = body.toWorld(params.mountLocal);
-    const Vec3 down = body.toWorldDir({0, -1, 0});
+    const Vec3 d = body.toWorldDir({0, -1, 0}); // strut direction, toward the road
     state.mountWorld = mount;
 
+    // Mount acceleration along the strut (from last step's velocity).
+    const double mountVel = dot(body.pointVelocity(mount), d);
+    const double mountAcc = state.started ? (mountVel - state.prevMountVel) / dt : 0.0;
+    state.prevMountVel = mountVel;
+    state.started = true;
+
+    const double x = state.extension;
+    const double xd = state.extensionRate;
+    const Vec3 center = mount + d * x;
+    const Vec3 centerVel = body.pointVelocity(center) + d * xd;
+    const double R = params.wheelRadius;
+
+    // ---- tire: a stiff spring between the wheel and the road
     RayHit hit;
-    const double maxDist = params.restLength + params.wheelRadius;
-    if (!ground.raycast(mount, down, maxDist, hit)) {
-        state.contact = false;
-        state.length = params.restLength;
-        state.compression = 0.0;
-        state.compressionRate = 0.0;
-        state.force = 0.0;
-        state.normalLoad = 0.0;
-        state.wheelCenterWorld = mount + down * params.restLength;
-        return;
+    double Fz = 0.0;
+    Vec3 n{0, 1, 0};
+    state.contact = false;
+    state.tireDeflection = 0.0;
+    if (ground.raycast(mount, d, params.restLength + R, hit)) {
+        n = hit.normal;
+        const double height = dot(center - hit.point, n); // wheel centre above the road
+        const double defl = R - height;
+        if (defl > 0.0) {
+            const double deflRate = -dot(centerVel, n);
+            Fz = std::max(0.0, in.tireStiffness * defl + in.tireDamping * deflRate);
+            state.contact = true;
+            state.tireDeflection = defl;
+            state.contactPoint = center - n * height;
+        }
     }
+    state.contactNormal = n;
+    state.normalLoad = Fz;
 
-    state.contact = true;
-    state.length = hit.distance - params.wheelRadius;
-    state.compression = params.restLength - state.length;
-    // Ground is static, so compression speed is the mount's velocity along the axis.
-    state.compressionRate = dot(body.pointVelocity(mount), down);
-
+    // ---- suspension: spring + damper + bump stop (+ ARB and linkage, set by others)
+    state.compression = params.restLength - x;
+    state.compressionRate = -xd;
     const double damping = state.compressionRate > 0.0 ? params.damperBump : params.damperRebound;
-    double f = params.springRate * state.compression + damping * state.compressionRate;
+    double Fs = params.springRate * state.compression + damping * state.compressionRate;
     if (state.compression > params.maxCompression)
-        f += params.bumpStopRate * (state.compression - params.maxCompression);
-    f = std::max(f, 0.0); // a spring sitting on the ground can push, never pull
+        Fs += params.bumpStopRate * (state.compression - params.maxCompression);
+    state.springForce = Fs;
+    const double Fpush = Fs + state.arbForce + state.linkForce; // pushes the wheel away from the body
 
-    state.contactPoint = hit.point;
-    state.contactNormal = hit.normal;
-    state.wheelCenterWorld = mount + down * state.length;
+    // ---- wheel motion along the strut
+    const double m = in.mass;
+    const double xdd = (Fpush + Fz * dot(n, d) + m * dot(in.gravity, d)) / m - mountAcc;
+    double newRate = xd + xdd * dt;
+    double newExt = x + newRate * dt;
+    if (newExt > params.restLength) { // droop stop: the wheel hangs from the body
+        newExt = params.restLength;
+        newRate = std::min(newRate, 0.0);
+    }
+    const double xddActual = (newRate - xd) / dt;
+    state.extension = newExt;
+    state.extensionRate = newRate;
+    state.wheelCenterWorld = mount + d * newExt;
 
-    // The road can only push along its own normal (friction is the tire's job).
-    // The spring sets how hard it pushes: the normal force whose component along
-    // the suspension axis equals the spring force. The rest is carried by the
-    // suspension links. Pushing along the tilted strut axis instead would invent
-    // a horizontal force whenever the body pitches or rolls (a classic raycast-
-    // vehicle bug: ~5 % phantom braking under acceleration).
-    const double cosTilt = std::max(dot(hit.normal, -down), 0.2);
-    state.force = f;
-    state.normalLoad = f / cosTilt;
-
-    body.applyForceAtPoint(hit.normal * state.normalLoad, hit.point);
+    // ---- forces on the body (whose mass already includes this wheel)
+    if (Fz > 0.0) body.applyForceAtPoint(n * Fz, state.contactPoint);
+    body.applyForceAtPoint(d * (-m * xddActual), center);
 }
 
 } // namespace drive

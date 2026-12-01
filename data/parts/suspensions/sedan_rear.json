@@ -1,10 +1,15 @@
 {
   "type": "suspension",
-  "name": "Sedan rear suspension, ~1.5 Hz ride",
+  "name": "Sedan rear suspension (multi-link), ~1.6 Hz ride",
   "rest_length_m": 0.35,
   "spring_rate_n_per_m": 31000,
   "damper_bump_n_s_per_m": 1500,
   "damper_rebound_n_s_per_m": 2500,
-  "max_compression_m": 0.20,
-  "bump_stop_rate_n_per_m": 250000
+  "max_compression_m": 0.2,
+  "bump_stop_rate_n_per_m": 250000,
+  "unsprung_mass_kg": 22,
+  "anti_roll_bar_n_per_m": 4000,
+  "roll_center_height_m": 0.12,
+  "static_camber_deg": -1.5,
+  "camber_gain_deg_per_m": -20
 }

@@ -10,14 +10,21 @@ Wheel::Wheel(const SuspensionParams& sp, const WheelParams& wp)
     : suspension(sp), params(wp), m_tire(wp.tire) {}
 
 void Wheel::reset() {
-    suspension.state = {};
+    suspension.reset();
     const double steer = state.steerAngle;
     state = {};
     state.steerAngle = steer;
 }
 
-void Wheel::updateForces(RigidBody& body, const Ground& ground, double dt) {
-    suspension.update(body, ground, dt);
+double Wheel::unsprungMass() const { return suspension.params.unsprungMass + params.mass; }
+
+void Wheel::updateForces(RigidBody& body, const Ground& ground, double dt, const Vec3& gravity) {
+    UnsprungInputs in;
+    in.mass = unsprungMass();
+    in.tireStiffness = params.tire.verticalStiffness;
+    in.tireDamping = params.tire.verticalDamping;
+    in.gravity = gravity;
+    suspension.update(body, ground, dt, in);
     updateTire(body, dt);
 }
 
@@ -38,14 +45,26 @@ void Wheel::updateTire(RigidBody& body, double dt) {
     const double c = std::cos(state.steerAngle), s = std::sin(state.steerAngle);
     const Vec3 headingBody{c, 0.0, -s};
 
+    // Camber relative to the body: static + gain with compression. "Top out"
+    // leans toward the car's left for a left wheel and its right for a right wheel.
+    const SuspensionParams& sp = suspension.params;
+    const double side = sp.mountLocal.z < 0.0 ? 1.0 : -1.0; // +1 = left wheel
+    const double camberBody = sp.staticCamber + sp.camberGain * (ss.compression - sp.rideCompression);
+    const double leanBody = side * camberBody; // toward the body's left
+    const Vec3 upB = body.toWorldDir({0, 1, 0});
+    const Vec3 leftB = body.toWorldDir({0, 0, -1});
+    wheelUpWorld = upB * std::cos(leanBody) + leftB * std::sin(leanBody);
+
     if (!ss.contact) {
         // In the air: no load, rubber springs back, nothing to push on.
         headingWorld = body.toWorldDir(headingBody);
-        rightWorld = cross(headingWorld, body.toWorldDir({0, 1, 0}));
-        state.Fz = state.Fx = state.Fy = state.usage = 0.0;
+        rightWorld = cross(headingWorld, upB);
+        state.Fz = state.Fx = state.Fy = state.usage = state.Mz = 0.0;
         state.deflLong = state.deflLat = 0.0;
         state.slipRatio = state.slipAngle = 0.0;
         state.vLong = state.vLat = 0.0;
+        state.camber = camberBody;
+        suspension.state.linkForce = 0.0;
         return;
     }
 
@@ -105,16 +124,36 @@ void Wheel::updateTire(RigidBody& body, double dt) {
     const double tanAlpha = -effLat / tp.relaxLengthLat;
     state.slipAngle = std::atan(tanAlpha);
 
+    // --- Camber relative to the road -----------------------------------------
+    // Body roll adds to the suspension's own camber: in a corner the outside
+    // wheel leans out with the body and loses some of its negative camber.
+    const double leanLeft = std::asin(std::clamp(dot(wheelUpWorld, -right), -1.0, 1.0));
+    state.camber = side * leanLeft;
+
     // --- Forces ---------------------------------------------------------------
     state.Fz = ss.normalLoad;
-    const TireForce f = m_tire.forces(state.slipRatio, tanAlpha, state.Fz);
+    const TireForce f = m_tire.forces(state.slipRatio, tanAlpha, state.Fz, leanLeft);
     state.Fx = f.Fx;
     state.Fy = f.Fy;
     state.usage = f.usage;
 
-    // Fy is "+ = left" and `right` points right.
-    const Vec3 force = fwd * f.Fx - right * f.Fy;
+    // Forces act at the road. Fy is "+ = left" and `right` points right.
+    const Vec3 lateral = right * (-f.Fy);
+    const Vec3 force = fwd * f.Fx + lateral;
     body.applyForceAtPoint(force, ss.contactPoint);
+
+    // Self-aligning torque: Fy acts `trail` behind the contact centre.
+    const Vec3 aligning = cross(fwd * (-f.trail), lateral);
+    body.applyTorque(aligning);
+    state.Mz = f.trail * f.Fy; // + = turning the wheel back toward its travel
+
+    // Roll centre: the linkage carries the sideways force from the patch toward
+    // the roll centre (car centreline, rollCenterHeight up), so part of the
+    // weight transfer bypasses the springs as a vertical "jacking" force.
+    // Used by the suspension next step (one step of lag at 1 kHz).
+    const double sideForce = dot(force, body.toWorldDir({0, 0, 1})); // + = toward the car's right
+    const double z = sp.mountLocal.z;
+    suspension.state.linkForce = std::abs(z) > 0.01 ? -sideForce * sp.rollCenterHeight / z : 0.0;
 }
 
 } // namespace drive

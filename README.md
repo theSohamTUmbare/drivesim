@@ -13,7 +13,7 @@ core/            the physics library (no rendering, no engine code)
     math/        Vec3, Quat, Mat3 (double precision)
     RigidBody.h  6-DOF rigid body, symplectic Euler + gyroscopic term
     Ground.h     raycast ground interface (flat plane today, terrain later)
-    Suspension.h raycast spring / damper / bump-stop corner
+    Suspension.h quarter-car corner: wheel mass, tire spring, damper, bump stop, ARB, roll centre
     Tire.h       Pacejka Magic Formula, combined slip, load sensitivity
     Wheel.h      wheel spin, contact-patch deflection (relaxation length)
     Drivetrain.h engine, clutch, gearbox, differential; one constraint solver for all spinning parts
@@ -21,9 +21,9 @@ core/            the physics library (no rendering, no engine code)
     Simulation.h fixed-timestep driver (1 kHz), decoupled from frame rate
 loader/          reads car + part files into the core's structs (strict, unit-checked)
 data/            cars/ and parts/: every car is a file that lists its parts
-tests/           validation: 27 tests against analytic results and the part files
+tests/           validation: 34 tests against analytic results and the part files
 viz/             raylib debug visualizer: drivable, gears, rpm, friction circles, telemetry
-docs/            model write-ups: tire-model.md, parts-and-drivetrain.md
+docs/            model write-ups: tire-model.md, parts-and-drivetrain.md, suspension.md
 ```
 
 ## Conventions
@@ -77,7 +77,7 @@ Make your own by copying a car file and swapping or overriding parts
 4. ~~Wheel spin dynamics, Ackermann steering, brakes, rolling resistance, drag~~ ✅
 5. ~~Parts as data files + strict loader~~ ✅
 6. ~~Drivetrain: torque curve → clutch → gearbox → differential (open / LSD / locked), auto gearbox~~ ✅
-7. Unsprung mass + tire vertical stiffness, anti-roll bars, roll centres, camber, aligning torque
+7. ~~Unsprung mass + tire vertical stiffness, anti-roll bars, roll centres, camber, aligning torque~~ ✅
 8. Proving ground: skidpad, lane change, braking, dyno; validation against real-car data
 9. Heightfield terrain + road surfaces with per-surface grip
 10. Engine designer: bore, stroke, cams → torque curve; fuel consumption

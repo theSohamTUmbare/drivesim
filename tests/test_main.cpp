@@ -125,14 +125,30 @@ static Vehicle settledCar(double seconds) {
     return car;
 }
 
-TEST(static_sag_matches_hookes_law) {
+// Settled equilibrium of the reference car: per-corner road load, spring force, travel.
+struct Corner { double load, spring, compression, tireDeflection; };
+static Corner cornerEquilibrium(const Vehicle& car) {
+    const auto& w = car.wheels[0];
+    Corner c{};
+    c.load = car.body.mass() * kG / 4.0;
+    c.spring = c.load - w.unsprungMass() * kG; // the spring carries the body, not the wheel
+    c.compression = c.spring / w.suspension.params.springRate;
+    c.tireDeflection = c.load / w.params.tire.verticalStiffness;
+    return c;
+}
+
+TEST(static_sag_and_tire_squash_match_hookes_law) {
     const Vehicle car = settledCar(10.0);
-    const double k = car.wheels[0].suspension.params.springRate;
-    const double expected = car.body.mass() * kG / (4.0 * k);
+    const Corner e = cornerEquilibrium(car);
     for (const auto& w : car.wheels) {
         EXPECT_TRUE(w.suspension.state.contact);
-        EXPECT_NEAR(w.suspension.state.compression, expected, expected * 0.01);
-        EXPECT_NEAR(w.suspension.state.force, car.body.mass() * kG / 4.0, 5.0);
+        // Negative camber makes the tires push inward; the linkage turns that into a
+        // small lift (jacking), which the spring doesn't have to carry.
+        const double springShare = (e.spring - w.suspension.state.linkForce) / w.suspension.params.springRate;
+        EXPECT_NEAR(w.suspension.state.compression, springShare, e.compression * 0.005);
+        EXPECT_NEAR(w.suspension.state.compression, w.suspension.params.rideCompression, e.compression * 0.02);
+        EXPECT_NEAR(w.suspension.state.tireDeflection, e.tireDeflection, e.tireDeflection * 0.01);
+        EXPECT_NEAR(w.suspension.state.normalLoad, e.load, 5.0);
     }
     EXPECT_NEAR(car.body.linearVelocity.length(), 0.0, 1e-4);
 }
@@ -140,40 +156,87 @@ TEST(static_sag_matches_hookes_law) {
 TEST(wheel_loads_sum_to_weight) {
     const Vehicle car = settledCar(10.0);
     double total = 0.0;
-    for (const auto& w : car.wheels) total += w.suspension.state.force;
+    for (const auto& w : car.wheels) total += w.suspension.state.normalLoad;
     EXPECT_NEAR(total, car.body.mass() * kG, 1.0);
 }
 
-TEST(heave_frequency_matches_spring_mass) {
-    // Undamped heave: f = (1/2pi) * sqrt(4k / m).
-    VehicleParams p;
-    p.front.damperBump = p.front.damperRebound = 0.0;
-    p.rear.damperBump = p.rear.damperRebound = 0.0;
-    Vehicle car(p);
-    FlatGround ground;
-    // Start slightly compressed so the undamped bounce never lifts a wheel.
-    car.reset({0, car.touchdownHeight() - 0.02, 0});
-    for (int i = 0; i < 3000; ++i) car.step(kDt, ground);
+// Quarter car: body share m_s on spring k, wheel m_u on tire kt. Its two
+// natural frequencies solve  m_s m_u w^4 - (m_s (k + kt) + m_u k) w^2 + k kt = 0.
+static std::pair<double, double> quarterCarHz(double ms, double mu, double k, double kt) {
+    const double a = ms * mu, b = -(ms * (k + kt) + mu * k), c = k * kt;
+    const double disc = std::sqrt(b * b - 4.0 * a * c);
+    return {std::sqrt((-b - disc) / (2.0 * a)) / (2.0 * kPi), std::sqrt((-b + disc) / (2.0 * a)) / (2.0 * kPi)};
+}
 
-    // Count upward zero-crossings of vertical velocity over 10 s.
+// Frequency of a signal from its upward crossings of its own mean.
+static double measureHz(const std::vector<double>& x, double dt) {
+    double mean = 0.0;
+    for (double v : x) mean += v;
+    mean /= static_cast<double>(x.size());
     int crossings = 0;
-    double firstT = -1, lastT = -1, prevVy = car.body.linearVelocity.y;
-    for (int i = 0; i < 10000; ++i) {
-        car.step(kDt, ground);
-        const double vy = car.body.linearVelocity.y;
-        if (prevVy < 0.0 && vy >= 0.0) {
-            const double t = i * kDt;
-            if (firstT < 0) firstT = t;
-            lastT = t;
+    double first = -1.0, last = -1.0;
+    for (size_t i = 1; i < x.size(); ++i)
+        if (x[i - 1] < mean && x[i] >= mean) {
+            const double t = static_cast<double>(i) * dt;
+            if (first < 0.0) first = t;
+            last = t;
             ++crossings;
         }
-        prevVy = vy;
+    return crossings > 1 ? (crossings - 1) / (last - first) : 0.0;
+}
+
+static VehicleParams undamped() {
+    VehicleParams p;
+    for (SuspensionParams* s : {&p.front, &p.rear}) s->damperBump = s->damperRebound = 0.0;
+    p.wheelFront.tire.verticalDamping = p.wheelRear.tire.verticalDamping = 0.0;
+    return p;
+}
+
+TEST(body_bounce_matches_quarter_car_model) {
+    const VehicleParams p = undamped();
+    Vehicle car(p);
+    FlatGround ground;
+    // Start at equilibrium, body pushed 2 cm down: mostly the slow body mode.
+    const Corner e = cornerEquilibrium(car);
+    car.reset({0, car.touchdownHeight() - e.compression - e.tireDeflection - 0.02, 0});
+    for (auto& w : car.wheels) w.suspension.state.extension = w.suspension.params.restLength - e.compression - 0.02;
+    std::vector<double> y;
+    for (int i = 0; i < 10000; ++i) {
+        car.step(kDt, ground);
+        y.push_back(car.body.position.y);
     }
-    EXPECT_TRUE(crossings > 5);
-    const double measured = (crossings - 1) / (lastT - firstT);
-    const double k = p.front.springRate;
-    const double expected = std::sqrt(4.0 * k / p.mass) / (2.0 * kPi);
-    EXPECT_NEAR(measured, expected, expected * 0.02);
+    const double mu = car.wheels[0].unsprungMass();
+    const double expected = quarterCarHz(p.mass / 4.0 - mu, mu, p.front.springRate,
+                                         p.wheelFront.tire.verticalStiffness).first; // ~1.6 Hz
+    EXPECT_NEAR(measureHz(y, kDt), expected, expected * 0.02);
+}
+
+TEST(wheel_hop_matches_quarter_car_model) {
+    // Like a real wheel-hop rig: the body is bolted in place, the wheel bounces
+    // between its spring and the tire: f = sqrt((k + kt) / m_u) / 2pi.
+    const VehicleParams p = undamped();
+    Vehicle car(p);
+    FlatGround ground;
+    const Vec3 noGravity{0, 0, 0};
+    const double k = p.front.springRate, kt = p.wheelFront.tire.verticalStiffness;
+    // Body 5 cm below touchdown, shared by spring and tire (tire squashed ~6.7 mm),
+    // then the wheel nudged 2 mm: the tire never leaves the road.
+    const double squeeze = 0.05;
+    const double comp = squeeze * kt / (k + kt);
+    car.reset({0, car.touchdownHeight() - squeeze, 0});
+    for (auto& w : car.wheels) w.suspension.state.extension = w.suspension.params.restLength - comp + 0.002;
+    const Vec3 pinned = car.body.position;
+    std::vector<double> x;
+    for (int i = 0; i < 1000; ++i) {
+        car.step(kDt, ground, noGravity);
+        car.body.position = pinned;
+        car.body.orientation = {};
+        car.body.linearVelocity = car.body.angularVelocity = {};
+        x.push_back(car.wheels[0].suspension.state.extension);
+    }
+    const double mu = car.wheels[0].unsprungMass();
+    const double expected = std::sqrt((k + kt) / mu) / (2.0 * kPi); // ~11.8 Hz
+    EXPECT_NEAR(measureHz(x, kDt), expected, expected * 0.02);
 }
 
 // ---------------------------------------------------------------- tire model
@@ -458,6 +521,14 @@ TEST(reference_car_file_matches_the_reference_car) {
     EXPECT_NEAR(f.wheelRear.tire.muLat, d.wheelRear.tire.muLat, 1e-9);
     EXPECT_NEAR(f.wheelRear.tire.peakSlipAngle, d.wheelRear.tire.peakSlipAngle, 1e-3);
     EXPECT_NEAR(f.brakeTorqueFront, d.brakeTorqueFront, 1e-9);
+    EXPECT_NEAR(f.front.antiRollBarRate, d.front.antiRollBarRate, 1e-9);
+    EXPECT_NEAR(f.rear.rollCenterHeight, d.rear.rollCenterHeight, 1e-9);
+    EXPECT_NEAR(f.rear.staticCamber, d.rear.staticCamber, 1e-9);
+    EXPECT_NEAR(f.front.camberGain, d.front.camberGain, 1e-9);
+    EXPECT_NEAR(f.front.unsprungMass, d.front.unsprungMass, 1e-9);
+    EXPECT_NEAR(f.wheelRear.mass, d.wheelRear.mass, 1e-9);
+    EXPECT_NEAR(f.wheelRear.tire.verticalStiffness, d.wheelRear.tire.verticalStiffness, 1e-9);
+    EXPECT_NEAR(f.wheelRear.tire.pneumaticTrail, d.wheelRear.tire.pneumaticTrail, 1e-9);
     EXPECT_TRUE(f.drivetrain.gearbox.ratios == d.drivetrain.gearbox.ratios);
     EXPECT_NEAR(f.drivetrain.differential.finalDrive, d.drivetrain.differential.finalDrive, 1e-9);
     for (double rpm : {900.0, 2500.0, 4000.0, 6500.0})
@@ -583,6 +654,104 @@ TEST(sedan_slides_but_top_heavy_vehicle_rolls_over) {
     EXPECT_TRUE(sedan.maxLatG > 0.85 && sedan.maxLatG < 1.15); // used the tires' full grip
     const TurnResult tall = sharpTurn(-0.30);
     EXPECT_TRUE(tall.minUpY < 0.3); // tipped over
+}
+
+// ---------------------------------------------------------------- suspension in corners
+// Steady left turn at ~50 km/h, ~0.6 g.
+static Vehicle steadyTurn(const VehicleParams& p, double steer = 0.09, double speed = 14.0) {
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 3.0);
+    car.inputs.steer = steer / p.maxSteerAngle;
+    for (int i = 0; i < 14000; ++i) {
+        car.inputs.throttle = std::clamp(0.5 * (speed - car.forwardSpeed()), 0.0, 1.0);
+        car.step(kDt, ground);
+    }
+    return car;
+}
+
+static Vec3 levelRight(const Vehicle& car) {
+    Vec3 r = car.body.toWorldDir({0, 0, 1});
+    r.y = 0.0;
+    return r.normalized();
+}
+
+// Load transfer across an axle: (outside - inside) road load, N. Left turn: outside = right.
+static double axleTransfer(const Vehicle& car, int left, int right) {
+    return car.wheels[right].suspension.state.normalLoad - car.wheels[left].suspension.state.normalLoad;
+}
+
+TEST(load_transfer_balances_cornering_at_full_cg_height) {
+    const Vehicle car = steadyTurn(noAero());
+    const Vec3 cg = car.body.position, right = levelRight(car);
+    // Roll moments about the CoM: vertical road loads vs sideways tire forces at the road.
+    double fromLoads = 0.0, fromTires = 0.0, side = 0.0;
+    for (const auto& w : car.wheels) {
+        const auto& s = w.suspension.state;
+        const Vec3 f = w.headingWorld * w.state.Fx - w.rightWorld * w.state.Fy;
+        fromLoads += s.normalLoad * dot(s.contactPoint - cg, right);
+        fromTires += dot(f, right) * (cg.y - s.contactPoint.y);
+        side += dot(f, right);
+    }
+    EXPECT_TRUE(std::abs(side) > 0.5 * car.body.mass() * kG); // really cornering (> 0.5 g)
+    // If tire forces were (wrongly) moved up to the roll centres, these would differ by ~15 %.
+    EXPECT_NEAR(fromLoads / fromTires, -1.0, 0.02);
+    const double latG = std::abs(side) / (car.body.mass() * kG);
+    const double total = axleTransfer(car, FL, FR) + axleTransfer(car, RL, RR);
+    std::printf("    (%.2f g: outside minus inside load %.0f N, textbook 2*m*a*h/t = %.0f N, roll %.1f deg)\n", latG,
+                total, 2.0 * car.body.mass() * kG * latG * cg.y / car.params().trackFront, car.rollAngle() * 180 / kPi);
+}
+
+TEST(stiffer_front_bar_moves_load_transfer_forward_and_reduces_roll) {
+    const VehicleParams base = noAero();
+    VehicleParams stiff = base;
+    stiff.front.antiRollBarRate *= 3.0;
+    const Vehicle a = steadyTurn(base), b = steadyTurn(stiff);
+    auto frontShare = [](const Vehicle& c) {
+        const double f = axleTransfer(c, FL, FR), r = axleTransfer(c, RL, RR);
+        return f / (f + r);
+    };
+    EXPECT_TRUE(frontShare(b) > frontShare(a) + 0.05);
+    EXPECT_TRUE(std::abs(b.rollAngle()) < std::abs(a.rollAngle()));
+    std::printf("    (front share of load transfer %.0f%% -> %.0f%%, roll %.2f -> %.2f deg)\n", frontShare(a) * 100,
+                frontShare(b) * 100, a.rollAngle() * 180 / kPi, b.rollAngle() * 180 / kPi);
+}
+
+TEST(higher_roll_centres_reduce_body_roll) {
+    const VehicleParams base = noAero();
+    VehicleParams high = base;
+    high.front.rollCenterHeight = high.rear.rollCenterHeight = 0.25;
+    const Vehicle a = steadyTurn(base), b = steadyTurn(high);
+    EXPECT_TRUE(std::abs(b.rollAngle()) < 0.8 * std::abs(a.rollAngle()));
+}
+
+TEST(outside_wheel_loses_negative_camber_in_a_corner) {
+    const VehicleParams p = noAero();
+    const Vehicle car = steadyTurn(p);
+    // Left turn: the body rolls right; the outside (right) wheel leans out, the inside one leans in.
+    EXPECT_TRUE(car.wheels[FR].state.camber > p.front.staticCamber);
+    EXPECT_TRUE(car.wheels[FL].state.camber < p.front.staticCamber);
+}
+
+TEST(camber_thrust_pushes_toward_the_lean) {
+    const TireModel tire;
+    const TireParams& p = tire.params();
+    const double Fz = p.nominalLoad, lean = 0.01; // ~0.6 degrees
+    const double corneringStiffness = p.muLat * Fz * tire.curveLat().slopeAtZero() / std::tan(p.peakSlipAngle);
+    const double expected = p.camberThrustRatio * corneringStiffness * lean;
+    EXPECT_NEAR(tire.forces(0.0, 0.0, Fz, lean).Fy, expected, expected * 0.02);
+    EXPECT_TRUE(tire.forces(0.0, 0.0, Fz, -lean).Fy < 0.0);
+}
+
+TEST(steering_goes_light_at_the_limit) {
+    const TireModel tire;
+    const TireParams& p = tire.params();
+    const double Fz = p.nominalLoad;
+    const TireForce mid = tire.forces(0.0, std::tan(0.3 * p.peakSlipAngle), Fz);
+    const TireForce peak = tire.forces(0.0, std::tan(p.peakSlipAngle), Fz);
+    EXPECT_TRUE(peak.Fy > mid.Fy);                    // more cornering force at the limit...
+    EXPECT_TRUE(mid.trail * mid.Fy > 0.0);            // ...but the aligning torque that was there
+    EXPECT_NEAR(peak.trail * peak.Fy, 0.0, 1e-9);     // has faded away: the steering goes light
 }
 
 // ----------------------------------------------------------------

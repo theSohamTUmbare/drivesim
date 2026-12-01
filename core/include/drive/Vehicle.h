@@ -26,7 +26,7 @@ struct VehicleParams {
     std::string name = "Reference sedan";
 
     // Chassis
-    double mass = 1400.0;              // kg, sprung mass for now
+    double mass = 1400.0;              // kg, the whole car (includes the unsprung wheel masses)
     Vec3 bodySize{4.5, 1.4, 1.8};      // L x H x W, used for inertia + drawing
     Vec3 inertia{};                    // principal moments; zero => solid-box estimate
     double wheelbase = 2.70;           // m
@@ -39,8 +39,8 @@ struct VehicleParams {
     double mountHeight = 0.05;
 
     // Corners
-    SuspensionParams front{};
-    SuspensionParams rear{};
+    SuspensionParams front = defaultFrontSuspension();
+    SuspensionParams rear = defaultRearSuspension();
     WheelParams wheelFront{};
     WheelParams wheelRear{};
 
@@ -76,6 +76,9 @@ public:
     // CoM height at which the (level) car's tires just touch flat ground.
     double touchdownHeight() const;
 
+    // Body roll relative to the road, rad (+ = leaning to the right).
+    double rollAngle() const;
+
     RigidBody body;
     std::array<Wheel, 4> wheels;
     Drivetrain drivetrain;
@@ -84,6 +87,7 @@ public:
 private:
     void applySteering();
     void applyBrakes();
+    void applyAntiRollBars();
 
     VehicleParams m_params;
 };

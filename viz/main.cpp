@@ -266,13 +266,13 @@ int main(int argc, char** argv) {
         DrawSphere({0, 0, 0}, 0.06f, RED); // centre of mass
         rlPopMatrix();
 
-        const Vec3 up = car.body.toWorldDir({0, 1, 0});
         for (int i = 0; i < 4; ++i) {
             const auto& w = car.wheels[i];
             const auto& ss = w.suspension.state;
             const Vec3 c = ss.wheelCenterWorld;
             const Vec3 heading = car.body.toWorldDir({std::cos(w.state.steerAngle), 0, -std::sin(w.state.steerAngle)});
-            const Vec3 axle = cross(heading, up);
+            const Vec3 up = w.wheelUpWorld; // leans with camber
+            const Vec3 axle = cross(heading, up).normalized();
             const double halfW = 0.11, R = w.radius();
             Color tireCol{30, 30, 34, 255};
             if (w.state.locked && std::abs(w.state.vLong) > 0.3) tireCol = {150, 30, 30, 255};
@@ -296,7 +296,7 @@ int main(int argc, char** argv) {
         const int sw = GetScreenWidth();
         const auto& ds = car.drivetrain.state;
         const auto& ep = car.params().drivetrain.engine;
-        DrawRectangle(10, 10, 420, 262, kPanel);
+        DrawRectangle(10, 10, 420, 294, kPanel);
         DrawText(TextFormat("%5.0f km/h", std::abs(speed) * 3.6), 20, 16, 30, RAYWHITE);
         const char* gearText = ds.gear < 0 ? "R" : ds.gear == 0 ? "N" : TextFormat("%d", ds.gear);
         DrawText(gearText, 196, 16, 30, ds.gear < 0 ? ORANGE : ds.shiftTimer > 0.0 ? YELLOW : GREEN);
@@ -319,17 +319,23 @@ int main(int argc, char** argv) {
         drawBar(20, 100, 120, "brake", brake, RED);
         drawBar(220, 88, 120, "handbrake", hand, ORANGE);
         DrawText(TextFormat("steer %+5.1f deg", car.wheels[FL].state.steerAngle * 180.0 / PI), 220, 100, 10, LIGHTGRAY);
-        DrawText("     load N  slip%  angle   Fx N   Fy N  drive Nm", 20, 120, 10, GRAY);
+        DrawText("     load N slip%  angle camber  Fx N   Fy N  drive Nm", 20, 120, 10, GRAY);
         for (int i = 0; i < 4; ++i) {
             const auto& s = car.wheels[i].state;
-            DrawText(TextFormat("%s  %6.0f %6.1f %6.1f %6.0f %6.0f %7.0f", kWheelNames[i], s.Fz, s.slipRatio * 100.0,
-                                s.slipAngle * 180.0 / PI, s.Fx, s.Fy, s.driveTorque),
+            DrawText(TextFormat("%s  %6.0f %5.1f %6.1f %6.1f %6.0f %6.0f %7.0f", kWheelNames[i], s.Fz,
+                                s.slipRatio * 100.0, s.slipAngle * 180.0 / PI, s.camber * 180.0 / PI, s.Fx, s.Fy,
+                                s.driveTorque),
                      20, 136 + i * 16, 10, kWheelColors[i]);
         }
-        DrawText(params.name.c_str(), 20, 206, 10, LIGHTGRAY);
-        DrawText("W/S throttle-brake  A/D steer  SPACE handbrake", 20, 224, 10, GRAY);
-        DrawText("E/Q gear up-down (auto: Q stopped = R)  M auto/manual", 20, 238, 10, GRAY);
-        DrawText("R reset  1-4 kick  T slow-mo  P pause  C camera", 20, 252, 10, GRAY);
+        // Front self-aligning torque: what the driver would feel through the steering.
+        const double aligning = car.wheels[FL].state.Mz + car.wheels[FR].state.Mz;
+        DrawText(TextFormat("body roll %+4.1f deg    steering aligning torque %4.0f Nm", car.rollAngle() * 180.0 / PI,
+                            aligning),
+                 20, 206, 10, LIGHTGRAY);
+        DrawText(params.name.c_str(), 20, 226, 10, LIGHTGRAY);
+        DrawText("W/S throttle-brake  A/D steer  SPACE handbrake", 20, 244, 10, GRAY);
+        DrawText("E/Q gear up-down (auto: Q stopped = R)  M auto/manual", 20, 258, 10, GRAY);
+        DrawText("R reset  1-4 kick  T slow-mo  P pause  C camera", 20, 272, 10, GRAY);
 
         drawChart(telemetry, sw - 420, 10, 410, 120, 0.25f);
         drawFrictionCircles(car, sw - 240, 140);

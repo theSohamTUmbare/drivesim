@@ -8,6 +8,7 @@ namespace drive {
 
 struct WheelParams {
     double spinInertia = 1.1; // kg·m², wheel + tire + brake disc + hub
+    double mass = 20.0;       // kg, rim + tire (adds to the suspension's unsprung mass)
     TireParams tire{};
 };
 
@@ -32,6 +33,8 @@ struct WheelState {
     double Fx = 0.0;        // N, + = forward
     double Fy = 0.0;        // N, + = left
     double usage = 0.0;     // friction ellipse use 0..1
+    double Mz = 0.0;        // N·m self-aligning torque (+ = back toward travel direction)
+    double camber = 0.0;    // rad relative to the road, + = top leans outward
     bool locked = false;    // brakes holding the wheel still
 };
 
@@ -44,17 +47,20 @@ public:
     // Suspension first (gives the load), then tire forces on the body.
     // Spin is integrated afterwards by the Drivetrain, which couples every
     // rotating part (engine, clutch, diff, brakes) in one solve.
-    void updateForces(RigidBody& body, const Ground& ground, double dt);
+    void updateForces(RigidBody& body, const Ground& ground, double dt, const Vec3& gravity);
     // After the drivetrain solve: spin angle for drawing, lock flag.
     void finishSpin(double dt);
     void reset();
 
     double radius() const { return suspension.params.wheelRadius; }
+    double unsprungMass() const;
     const TireModel& tire() const { return m_tire; }
 
-    // World-space wheel heading / right / axle, valid after step().
+    // World-space wheel heading / right (in the road plane) and the wheel's own
+    // up direction (leaning with camber), valid after updateForces().
     Vec3 headingWorld;
     Vec3 rightWorld;
+    Vec3 wheelUpWorld{0, 1, 0};
 
     Suspension suspension;
     WheelParams params;

@@ -24,8 +24,10 @@ struct GearboxParams {
     std::vector<double> ratios{3.36, 2.07, 1.43, 1.10, 0.87, 0.69}; // 1st..nth
     double reverseRatio = 3.20;
     double shiftTime = 0.25;          // s, clutch open while the gear changes
-    double autoUpshiftRpm = 6300.0;   // automatic mode
-    double autoDownshiftRpm = 2500.0; // automatic mode
+    double autoUpshiftRpm = 6300.0;   // automatic mode, at full throttle
+    double autoDownshiftRpm = 2500.0; // automatic mode, at full throttle
+    double lightUpshiftRpm = 2800.0;  // automatic mode, at light throttle (shift points blend with the pedal)
+    double lightDownshiftRpm = 1500.0;
     double efficiency = 0.95;         // share of torque that survives the gear mesh + bearings
 };
 
@@ -92,12 +94,16 @@ public:
     DrivetrainState state;
 
 private:
-    void updateGearbox(double dt, double outputRpm, double forwardSpeed);
+    void updateGearbox(double dt, double outputRpm, double forwardSpeed, double wheelRadius, double driverThrottle);
+    // Engine rpm a gear would give at this road speed (wheels rolling, not slipping).
+    double roadRpm(int gear, double forwardSpeed, double wheelRadius) const;
     void updateClutch(double dt, double driverThrottle);
     void beginShift(int gear);
 
     DrivetrainParams m_p;
     int m_pendingShift = 0;
+    double m_timeInGear = 0.0;     // automatic: hold a gear briefly after each shift (no hunting)
+    double m_shiftPedal = 0.0;     // automatic: smoothed throttle that sets the shift points
     double m_prevInputTorque = 0.0; // differential input torque last step (LSD locking)
 };
 

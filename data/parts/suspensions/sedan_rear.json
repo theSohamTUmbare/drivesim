@@ -11,5 +11,6 @@
   "anti_roll_bar_n_per_m": 4000,
   "roll_center_height_m": 0.12,
   "static_camber_deg": -1.5,
-  "camber_gain_deg_per_m": -20
+  "camber_gain_deg_per_m": -20,
+  "compliance_steer_deg_per_kn": 0.2
 }

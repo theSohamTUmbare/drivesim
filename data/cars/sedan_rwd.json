@@ -1,7 +1,7 @@
 {
   "type": "car",
   "name": "Reference sedan (RWD)",
-  "description": "The validation car: mid-size rear-wheel-drive sedan, 1400 kg, 2.0 L, 6-speed, open diff.",
+  "description": "The validation car: mid-size rear-wheel-drive sedan, 1400 kg, 2.0 L, 6-speed, open diff, no driver aids (bare physics). Drive the modern sedan for ABS.",
   "chassis": {
     "mass_kg": 1400,
     "size_m": [4.5, 1.4, 1.8],

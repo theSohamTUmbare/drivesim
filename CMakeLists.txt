@@ -15,6 +15,9 @@ add_subdirectory(core)
 add_subdirectory(loader)
 set(DRIVE_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
 
+# Generated worlds: hills, roads, surfaces.
+add_subdirectory(world)
+
 # Standard test procedures with a robot driver, and the drive_proving report tool.
 add_subdirectory(proving)
 

@@ -1,0 +1,31 @@
+{
+  "type": "car",
+  "name": "Modern sedan (RWD, ABS)",
+  "description": "The reference sedan as sold today: the same car with ABS and EBD (mandatory on new cars in the EU since 2004). The default car to drive.",
+  "chassis": {
+    "mass_kg": 1400,
+    "size_m": [4.5, 1.4, 1.8],
+    "wheelbase_m": 2.70,
+    "track_front_m": 1.56,
+    "track_rear_m": 1.56,
+    "cg_to_front_axle_m": 1.35,
+    "suspension_mount_height_m": 0.05,
+    "drag_area_m2": 0.68
+  },
+  "steering": {
+    "max_angle_deg": 31.5,
+    "ackermann": 1.0
+  },
+  "drive_layout": "rwd",
+  "engine": "engines/i4_2l_na",
+  "clutch": "clutches/single_plate_350",
+  "gearbox": "gearboxes/6mt_road",
+  "differential": "differentials/open_3_90",
+  "brakes": "brakes/sedan_road_abs",
+  "suspension_front": "suspensions/sedan_front",
+  "suspension_rear": "suspensions/sedan_rear",
+  "wheel_front": "wheels/road_16in",
+  "wheel_rear": "wheels/road_16in",
+  "tires_front": "tires/touring_road",
+  "tires_rear": "tires/touring_road"
+}

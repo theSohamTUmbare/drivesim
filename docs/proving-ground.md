@@ -18,7 +18,7 @@ All procedures together take about 2 s per car.
 | Acceleration | standing start, full throttle, automatic gearbox | 0-100 km/h, 80-120 km/h, quarter mile + trap speed |
 | Braking, full pedal | 100 km/h in neutral, full pedal in 0.1 s | distance; without ABS the wheels lock |
 | Braking, threshold | squeezes until a wheel starts to lock, backs off to 90 % of that pressure and holds, creeping up slowly | distance a skilled driver achieves |
-| Skidpad | 40 m radius circle, pure-pursuit steering, speed raised 0.25 m/s at a time, each step held 5 s | highest lateral g held within 1 m of the line without spinning or running out of steering |
+| Skidpad | 40 m radius circle in a fixed gear (2nd), pure-pursuit steering, speed raised 0.25 m/s at a time, each step held 5 s | highest lateral g held within 1 m of the line without spinning or running out of steering |
 | Moose test (ISO 3888-2) | 40 m run-up, highest gear above 2000 rpm, throttle released at the start of section 1, coasting through; racing line; 9 attempts per speed (3 look-aheads × 3 swerve timings); speed raised 2 km/h from 50 | highest entry speed with no cone hit and no spin; peak g, sideslip, roll |
 | Dyno | engine curve from the part; then full throttle in 4th on the road | peak torque and power at the flywheel; peak power at the tires |
 
@@ -105,6 +105,15 @@ from the standard; the preview does not include it. The current edition is 2025;
 - *Sport parts aren't automatically better.* In a sudden swerve, the limited-slip diff (it
   fights the rear wheels' speed difference) and the stiffer front bar (more understeer) each
   cost this car 2 km/h. Swap either back and it matches the standard car.
+
+### Round 4: realistic understeer (compliance steer)
+
+After adding bushing compliance steer (see [handling-validation.md](handling-validation.md)):
+understeer gradient 1.95 deg/g reference and 2.02 sport (real cars about 2-3); skidpad
+0.79 g and 0.82 g, now limited by inside-rear wheelspin on the open diff. Moose test:
+reference 64 km/h, sport pack 58 km/h. More understeer makes both less eager in a sudden
+swerve, and the sport pack's stiff front bar and limited-slip diff add to it, so it loses
+more.
 
 ## Validation (tests/test_main.cpp)
 

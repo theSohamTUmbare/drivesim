@@ -37,7 +37,7 @@ double TireModel::loadFactor(double Fz) const {
     return std::max(0.2, 1.0 - m_p.loadSensitivity * (Fz / m_p.nominalLoad - 1.0));
 }
 
-TireForce TireModel::forces(double slipRatio, double tanSlipAngle, double Fz, double leanLeft) const {
+TireForce TireModel::forces(double slipRatio, double tanSlipAngle, double Fz, double leanLeft, double surfaceGrip) const {
     TireForce out;
     if (Fz <= 0.0) return out;
 
@@ -53,7 +53,7 @@ TireForce TireModel::forces(double slipRatio, double tanSlipAngle, double Fz, do
     const double sy = tanEff / m_tanPeakAngle;
     const double s = std::sqrt(sx * sx + sy * sy);
 
-    const double grip = Fz * loadFactor(Fz);
+    const double grip = Fz * loadFactor(Fz) * surfaceGrip;
     const double maxX = m_p.muLong * grip;
     const double maxY = m_p.muLat * grip;
 

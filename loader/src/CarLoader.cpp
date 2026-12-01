@@ -236,6 +236,9 @@ GearboxParams readGearbox(const Part& p) {
     g.autoUpshiftRpm = f.num("auto_upshift_rpm", 500, 25000);
     g.autoDownshiftRpm = f.num("auto_downshift_rpm", 300, 25000);
     if (g.autoDownshiftRpm >= g.autoUpshiftRpm) fail(f.path("auto_downshift_rpm"), "must be below auto_upshift_rpm");
+    g.lightUpshiftRpm = f.num("light_upshift_rpm", 500, 25000);
+    g.lightDownshiftRpm = f.num("light_downshift_rpm", 300, 25000);
+    if (g.lightDownshiftRpm >= g.lightUpshiftRpm) fail(f.path("light_downshift_rpm"), "must be below light_upshift_rpm");
     g.efficiency = f.num("efficiency", 0.5, 1.0);
     f.done();
     return g;
@@ -302,6 +305,7 @@ SuspensionParams readSuspension(const Part& p) {
     s.rollCenterHeight = f.num("roll_center_height_m", -0.5, 1.0);
     s.staticCamber = f.num("static_camber_deg", -10.0, 10.0) * kDeg;
     s.camberGain = f.num("camber_gain_deg_per_m", -200.0, 200.0) * kDeg;
+    s.complianceSteer = f.num("compliance_steer_deg_per_kn", -2.0, 2.0) * kDeg / 1000.0;
     f.done();
     return s;
 }
@@ -324,6 +328,7 @@ void readBrakes(const Part& p, VehicleParams& v) {
     v.brakeTorqueFront = f.num("front_torque_nm", 0, 20000);
     v.brakeTorqueRear = f.num("rear_torque_nm", 0, 20000);
     v.handbrakeTorque = f.num("handbrake_torque_nm", 0, 20000);
+    v.brakeLag = f.num("hydraulic_lag_s", 0.005, 0.5);
     v.abs = f.boolean("abs");
     if (v.abs) v.absTargetSlip = f.num("abs_target_slip", 0.02, 0.3); // only an ABS system has this
     f.done();

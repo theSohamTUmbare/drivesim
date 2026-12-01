@@ -12,19 +12,22 @@ core/            the physics library (no rendering, no engine code)
   include/drive/
     math/        Vec3, Quat, Mat3 (double precision)
     RigidBody.h  6-DOF rigid body, symplectic Euler + gyroscopic term
-    Ground.h     raycast ground interface (flat plane today, terrain later)
+    Ground.h     ground interface + road surfaces (grip, rolling resistance)
+    Heightfield.h terrain grid: heights, surfaces, weather, exact raycasts
     Suspension.h quarter-car corner: wheel mass, tire spring, damper, bump stop, ARB, roll centre
     Tire.h       Pacejka Magic Formula, combined slip, load sensitivity
     Wheel.h      wheel spin, contact-patch deflection (relaxation length)
+    Brakes.h     brake hydraulics + real-architecture ABS (sensors only, select-low, EBD)
     Drivetrain.h engine, clutch, gearbox, differential; one constraint solver for all spinning parts
     Vehicle.h    body + 4 wheels + drivetrain, Ackermann steering, brakes, drag
     Simulation.h fixed-timestep driver (1 kHz), decoupled from frame rate
 loader/          reads car + part files into the core's structs (strict, unit-checked)
+world/           generated worlds: hills + a graded winding road with hump, pothole, rough patch
 proving/         proving ground: robot-driven test procedures + drive_proving report tool
 data/            cars/ and parts/: every car is a file that lists its parts
-tests/           validation: 44 tests against analytic results and the part files
+tests/           validation: 59 tests against analytic results and the part files
 viz/             raylib debug visualizer: drivable, gears, rpm, friction circles, telemetry
-docs/            model write-ups: tire-model.md, parts-and-drivetrain.md, suspension.md, proving-ground.md
+docs/            model write-ups: tire-model.md, parts-and-drivetrain.md, suspension.md, proving-ground.md, terrain-and-roads.md, handling-validation.md, brakes-and-abs.md
 ```
 
 ## Conventions
@@ -56,6 +59,8 @@ C:\dev\drivesim-build\viz\Release\drive_viz.exe
 | Space | handbrake |
 | E / Q | gear up / down (automatic: at a standstill Q = Reverse, E = Drive) |
 | M | automatic ↔ manual shifting |
+| G | weather: dry → wet → snow |
+| O | autopilot (follows the road) |
 | R | reset the car |
 | 1–4 | kick a corner upward (FL, FR, RL, RR) |
 | T | toggle 10× slow motion |
@@ -65,6 +70,9 @@ C:\dev\drivesim-build\viz\Release\drive_viz.exe
 
 The friction circles (right side) show each tire's grip use; the dot turns red
 when that tire is sliding.
+
+The visualizer starts on the generated road (`--world flat` for the test pad), in the
+*modern sedan* (with ABS). Keys are progressive: a tap is gentle, holding builds up.
 
 Drive a different car: `drive_viz.exe --car data\cars\sedan_rwd_sport.json`.
 Make your own by copying a car file and swapping or overriding parts
@@ -81,6 +89,6 @@ Make your own by copying a car file and swapping or overriding parts
 7. ~~Unsprung mass + tire vertical stiffness, anti-roll bars, roll centres, camber, aligning torque~~ ✅
 8. ~~Proving ground: acceleration, braking, skidpad, dyno, moose test (ISO 3888-2)~~ ✅
 9. ~~Drivetrain losses, ABS + brake balance as parts~~ ✅ (next: real-car reference data)
-10. Heightfield terrain + road surfaces with per-surface grip
+10. ~~Heightfield terrain + road surfaces with per-surface grip, weather~~ ✅
 11. Engine designer: bore, stroke, cams → torque curve; fuel consumption
 12. R&D: soft-body node-beam chassis

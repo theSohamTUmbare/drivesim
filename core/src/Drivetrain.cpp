@@ -124,11 +124,19 @@ double Drivetrain::engineTorqueAt(double rpm, double throttle) const {
 void Drivetrain::beginShift(int gear) {
     state.gear = gear;
     state.shiftTimer = m_p.gearbox.shiftTime;
+    m_timeInGear = 0.0;
     state.clutchLocked = false;
     state.clutchEngagement = 0.0;
 }
 
-void Drivetrain::updateGearbox(double dt, double outputRpm, double forwardSpeed) {
+double Drivetrain::roadRpm(int gear, double forwardSpeed, double wheelRadius) const {
+    if (gear == 0) return 0.0;
+    const auto& g = m_p.gearbox;
+    const double ratio = gear < 0 ? g.reverseRatio : g.ratios.at(static_cast<size_t>(gear - 1));
+    return std::abs(forwardSpeed) / wheelRadius * ratio * m_p.differential.finalDrive * kRadPerSecToRpm;
+}
+
+void Drivetrain::updateGearbox(double dt, double outputRpm, double forwardSpeed, double wheelRadius, double driverThrottle) {
     const int top = static_cast<int>(m_p.gearbox.ratios.size());
     const int request = m_pendingShift;
     m_pendingShift = 0;
@@ -137,6 +145,13 @@ void Drivetrain::updateGearbox(double dt, double outputRpm, double forwardSpeed)
         state.shiftTimer = std::max(0.0, state.shiftTimer - dt);
         return;
     }
+    m_timeInGear += dt;
+    // Shift schedule: gentle driving shifts early (low revs), flat out shifts late.
+    // The pedal is smoothed over ~0.5 s so a quick lift or stab doesn't cause a shift.
+    m_shiftPedal += (std::clamp(driverThrottle, 0.0, 1.0) - m_shiftPedal) * std::min(1.0, dt / 0.5);
+    const auto& gb = m_p.gearbox;
+    const double upRpm = gb.lightUpshiftRpm + (gb.autoUpshiftRpm - gb.lightUpshiftRpm) * m_shiftPedal;
+    const double downRpm0 = gb.lightDownshiftRpm + (gb.autoDownshiftRpm - gb.lightDownshiftRpm) * m_shiftPedal;
     const bool stopped = std::abs(forwardSpeed) < 1.0;
 
     if (!state.automatic) {
@@ -154,9 +169,18 @@ void Drivetrain::updateGearbox(double dt, double outputRpm, double forwardSpeed)
     if (state.gear < 1) return;
 
     if (stopped && state.gear > 1) { beginShift(1); return; }
-    if (state.clutchLocked && outputRpm > m_p.gearbox.autoUpshiftRpm && state.gear < top) {
+    // Like a real transmission controller, hold each gear at least 1 s, so
+    // wheelspin (revs up -> upshift -> road speed low -> downshift) can't make it hunt.
+    if (m_timeInGear < 1.0) return;
+    // Upshift on engine revs. Downshift on the car's road speed, never on the
+    // driven wheels alone (they can be locked or spinning), and never into a gear
+    // whose revs would go past the upshift point: the robot shifter must not
+    // choose a gear that over-revs. (Manual mode still lets the driver do anything.)
+    const double downRpm = roadRpm(state.gear - 1, forwardSpeed, wheelRadius);
+    if (state.clutchLocked && outputRpm > upRpm && state.gear < top) {
         beginShift(state.gear + 1);
-    } else if (outputRpm < m_p.gearbox.autoDownshiftRpm && state.gear > 1 && !stopped) {
+    } else if (state.gear > 1 && !stopped && roadRpm(state.gear, forwardSpeed, wheelRadius) < downRpm0 &&
+               downRpm < gb.autoUpshiftRpm) {
         beginShift(state.gear - 1);
     }
 }
@@ -172,7 +196,10 @@ void Drivetrain::updateClutch(double dt, double driverThrottle) {
     }
     if (state.clutchLocked) {
         state.clutchEngagement = 1.0;
-        if (r < idle + 100.0) state.clutchLocked = false; // open before the engine stalls
+        if (r < idle + 100.0) { // open at once, before the engine stalls
+            state.clutchLocked = false;
+            state.clutchEngagement = 0.0;
+        }
         return;
     }
     // Launch / re-engage: bite progressively as revs rise. More throttle = launch at higher revs.
@@ -182,7 +209,10 @@ void Drivetrain::updateClutch(double dt, double driverThrottle) {
     const double d = target - state.clutchEngagement;
     state.clutchEngagement += std::clamp(d, -rate * dt, rate * dt);
 
-    if (state.clutchEngagement > 0.98 && std::abs(state.clutchSlip) < 3.0) {
+    // Lock only once synchronised AND running above idle: at a standstill a
+    // stalled engine and locked wheels also "match" (both at 0), which must
+    // never count as synchronised.
+    if (state.clutchEngagement > 0.98 && std::abs(state.clutchSlip) < 3.0 && r > idle + 150.0) {
         state.clutchLocked = true;
         state.clutchEngagement = 1.0;
     }
@@ -194,14 +224,21 @@ void Drivetrain::step(double dt, std::array<Wheel, 4>& wheels, double driverThro
                                   wheels.at(static_cast<size_t>(R)).state.omega);
 
     // ---- controls: gear selection, clutch
-    updateGearbox(dt, std::abs(carrier * totalRatio()) * kRadPerSecToRpm, forwardSpeed);
+    const double wheelRadius = wheels.at(static_cast<size_t>(L)).radius();
+    updateGearbox(dt, std::abs(carrier * totalRatio()) * kRadPerSecToRpm, forwardSpeed, wheelRadius, driverThrottle);
     updateClutch(dt, driverThrottle);
     const double G = totalRatio();
 
     // ---- engine torque: driver throttle, idle control, rev limiter, shift cut
     const double r = rpm();
     double thr = std::clamp(driverThrottle, 0.0, 1.0);
-    if (state.shiftTimer > 0.0) thr = 0.0;
+    if (state.shiftTimer > 0.0) {
+        // Clutch open while the gear changes: the shift actuator matches the
+        // engine to the new gear's road speed (a throttle blip on downshifts), so
+        // re-engaging does not jerk the driven wheels. Capped below the redline.
+        const double target = std::min(roadRpm(state.gear, forwardSpeed, wheelRadius), m_p.engine.redlineRpm - 200.0);
+        thr = state.gear != 0 ? std::clamp(0.004 * (target - r), 0.0, 1.0) : 0.0;
+    }
     thr = std::max(thr, std::clamp(0.002 * (m_p.engine.idleRpm - r), 0.0, 0.4)); // idle control
     if (r > m_p.engine.redlineRpm) state.limiter = true;
     else if (r < m_p.engine.redlineRpm - 150.0) state.limiter = false;
@@ -231,7 +268,7 @@ void Drivetrain::step(double dt, std::array<Wheel, 4>& wheels, double driverThro
         const bool driven = i == L || i == R;
         const double friction = driven && G != 0.0 ? loss * std::abs(w.state.driveTorque) : 0.0;
         const double cap =
-            (w.state.brakeTorque + w.params.tire.rollingResistance * w.state.Fz * w.radius() + friction) * dt;
+            (w.state.brakeTorque + w.state.rollingResistance * w.state.Fz * w.radius() + friction) * dt;
         s.add({{i, 1.0}}, -cap, cap);
     }
     // Clutch + gearbox + open-diff kinematics: engine = G * average(driven wheels).

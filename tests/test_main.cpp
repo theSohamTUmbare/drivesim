@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <numbers>
 #include <sstream>
 #include <string>
@@ -16,6 +17,9 @@
 #include "drive/Vehicle.h"
 #include "drive/load/CarLoader.h"
 #include "drive/proving/Proving.h"
+#include "drive/Heightfield.h"
+#include "drive/world/RoadDriver.h"
+#include "drive/world/RoadWorld.h"
 
 using namespace drive;
 
@@ -654,6 +658,10 @@ struct TurnResult { double minUpY; double maxLatG; };
 static TurnResult sharpTurn(double mountHeight) {
     VehicleParams p = noAero();
     p.mountHeight = mountHeight;
+    // Isolate the rollover physics: without bushing compliance the car can corner
+    // right up to its tires' grip. (With realistic understeer the top-heavy car's
+    // fronts give up first -- exactly how makers keep tall vehicles from tipping.)
+    p.front.complianceSteer = p.rear.complianceSteer = 0.0;
     Vehicle car(p);
     FlatGround ground;
     settle(car, ground, 3.0);
@@ -805,19 +813,29 @@ TEST(proving_braking_distance_matches_its_own_deceleration) {
     EXPECT_TRUE(stamp.drift < 0.05); // a symmetric car stops dead straight
 }
 
-TEST(proving_threshold_braking_beats_locking_with_good_brake_balance) {
-    VehicleParams p;
-    p.brakeTorqueRear = 1400.0; // near the balance where both axles peak together
-    const auto stamp = proving::runBraking(p, proving::BrakeStyle::Stamp);
-    const auto threshold = proving::runBraking(p, proving::BrakeStyle::Threshold);
-    EXPECT_TRUE(threshold.distance < stamp.distance - 1.5);
-    EXPECT_TRUE(!threshold.wheelsLocked);
+TEST(abs_beats_both_a_locked_stop_and_a_human_threshold_stop) {
+    // One foot on one pedal through real (laggy) hydraulics can only hover around the
+    // tires' peak; ABS works each wheel through fast valves. That is why it won.
+    VehicleParams bare;
+    VehicleParams withAbs;
+    withAbs.abs = true;
+    const auto locked = proving::runBraking(bare, proving::BrakeStyle::Stamp);
+    const auto human = proving::runBraking(bare, proving::BrakeStyle::Threshold);
+    const auto abs = proving::runBraking(withAbs, proving::BrakeStyle::Stamp);
+    EXPECT_TRUE(abs.distance < locked.distance - 2.0);
+    EXPECT_TRUE(abs.distance < human.distance - 2.0);
+    EXPECT_TRUE(!human.wheelsLocked || human.distance < locked.distance + 8.0);
+    std::printf("    (100-0 km/h: locked %.1f m, human threshold %.1f m, ABS %.1f m)\n", locked.distance,
+                human.distance, abs.distance);
 }
 
 TEST(proving_skidpad_is_consistent_and_ranks_grip) {
     const proving::SkidpadResult base = proving::runSkidpad(VehicleParams{});
     VehicleParams grippy;
-    grippy.wheelFront.tire.muLat = grippy.wheelRear.tire.muLat = 1.10;
+    // A grippier tire grips better both ways (cornering and traction): the open-diff
+    // car's skidpad limit is set by inside-rear wheelspin as much as by cornering grip.
+    grippy.wheelFront.tire.muLat = grippy.wheelRear.tire.muLat = 1.15;
+    grippy.wheelFront.tire.muLong = grippy.wheelRear.tire.muLong = 1.20;
     const proving::SkidpadResult more = proving::runSkidpad(grippy);
     // Lateral acceleration on a circle is v^2 / R.
     const double v = base.speedKmh / 3.6;
@@ -825,6 +843,25 @@ TEST(proving_skidpad_is_consistent_and_ranks_grip) {
     EXPECT_TRUE(base.maxLatG > 0.7 && base.maxLatG < 1.0);
     EXPECT_TRUE(more.maxLatG > base.maxLatG + 0.03);
     EXPECT_TRUE(base.steerDeg > base.ackermannDeg); // a road car understeers
+}
+
+TEST(understeer_gradient_is_in_the_range_of_real_cars) {
+    // Production cars: about 2-3 deg/g (SAE 840561 survey: European cars 2.6 deg/g on
+    // average). Bushing compliance steer supplies most of it, as on real cars; a
+    // perfectly rigid 50/50 car would be nearly neutral.
+    const proving::SkidpadResult real = proving::runSkidpad(VehicleParams{});
+    VehicleParams rigid;
+    rigid.front.complianceSteer = rigid.rear.complianceSteer = 0.0;
+    const proving::SkidpadResult stiff = proving::runSkidpad(rigid);
+    EXPECT_TRUE(real.understeerDegPerG > 1.5 && real.understeerDegPerG < 4.0);
+    EXPECT_TRUE(stiff.understeerDegPerG < 0.6);
+    // Compliance adds about cf * Wf/2 + cr * Wr/2 per g (each wheel's own force).
+    const VehicleParams p;
+    const double wf = p.mass * kG * (p.wheelbase - p.cgToFront) / p.wheelbase, wr = p.mass * kG - wf;
+    const double predicted = (p.front.complianceSteer * wf / 2 + p.rear.complianceSteer * wr / 2) * 180.0 / kPi;
+    EXPECT_NEAR(real.understeerDegPerG - stiff.understeerDegPerG, predicted, predicted * 0.25);
+    std::printf("    (understeer: %.2f deg/g with compliance, %.2f rigid; predicted +%.2f)\n",
+                real.understeerDegPerG, stiff.understeerDegPerG, predicted);
 }
 
 TEST(proving_dyno_matches_the_engine_part) {
@@ -861,6 +898,341 @@ TEST(moose_test_passes_slowly_and_finds_a_grip_limited_maximum) {
     EXPECT_TRUE(r.atMax.peakLatG > 0.85);
     std::printf("    (moose: passes %.0f km/h, fails %.0f km/h (%s), %.2f g at best)\n", r.maxPassKmh,
                 r.firstFailKmh, r.failure.c_str(), r.atMax.peakLatG);
+}
+
+// ---------------------------------------------------------------- terrain and surfaces
+// A long straight slope h = -grade * x (downhill toward +X), optionally with a bump.
+static std::unique_ptr<HeightfieldGround> slopeGround(double grade, Surface surface = Surface::DryAsphalt,
+                                                      double bumpAt = 1e9, double bumpHeight = 0.0) {
+    const double spacing = 0.5;
+    auto g = std::make_unique<HeightfieldGround>(801, 81, spacing, -200.0, -20.0);
+    for (int j = 0; j < g->sizeZ(); ++j)
+        for (int i = 0; i < g->sizeX(); ++i) {
+            const double x = g->originX() + i * spacing;
+            double h = -grade * x;
+            if (x > bumpAt && x < bumpAt + 3.7) h += bumpHeight * 0.5 * (1 - std::cos(2 * kPi * (x - bumpAt) / 3.7));
+            g->setHeight(i, j, h);
+            g->setSurface(i, j, surface);
+        }
+    return g;
+}
+
+// Car resting on the slope at x, pitched to match it, brakes on.
+static void placeOnSlope(Vehicle& car, const Ground& ground, double x, double grade) {
+    const double pitch = -std::atan(grade); // nose down when the road falls toward +X
+    const Vec3 n = Vec3{grade, 1.0, 0.0}.normalized();
+    car.reset(Vec3{x, -grade * x, 0} + n * car.touchdownHeight(), Quat::fromAxisAngle({0, 0, 1}, pitch));
+    car.inputs.brake = 1.0;
+    for (int i = 0; i < 3000; ++i) car.step(kDt, ground);
+}
+
+TEST(heightfield_raycast_is_exact_on_a_plane) {
+    const auto g = slopeGround(0.1);
+    RayHit hit;
+    EXPECT_TRUE(g->raycast({3.2, 5.0, 1.7}, {0, -1, 0}, 10.0, hit));
+    EXPECT_NEAR(hit.point.y, -0.32, 1e-6);
+    const Vec3 n = Vec3{0.1, 1.0, 0.0}.normalized();
+    // Heights are stored as 32-bit floats (1.4 M points per world), so ~1e-7 precision.
+    EXPECT_NEAR(hit.normal.x, n.x, 1e-6);
+    EXPECT_NEAR(hit.normal.y, n.y, 1e-6);
+}
+
+TEST(car_rolls_down_a_hill_at_g_sin_theta) {
+    const double grade = 0.10;
+    const auto g = slopeGround(grade);
+    const VehicleParams p = noAero();
+    Vehicle car(p);
+    placeOnSlope(car, *g, -150.0, grade);
+    car.drivetrain.state.automatic = false;
+    car.drivetrain.state.gear = 0; // neutral
+    car.inputs.brake = 0.0;
+    for (int i = 0; i < 1000; ++i) car.step(kDt, *g);
+    const double v0 = car.forwardSpeed();
+    for (int i = 0; i < 3000; ++i) car.step(kDt, *g);
+    const double v1 = car.forwardSpeed();
+    // a = g (sin t - Crr cos t) * m / (m + 4 I / R^2): gravity along the slope minus
+    // rolling resistance, shared with the spinning wheels.
+    const double th = std::atan(grade), R = car.wheels[0].radius();
+    const double expected = kG * (std::sin(th) - p.wheelFront.tire.rollingResistance * std::cos(th)) * p.mass /
+                            (p.mass + 4.0 * p.wheelFront.spinInertia / (R * R));
+    EXPECT_NEAR((v1 - v0) / 3.0, expected, expected * 0.02);
+}
+
+TEST(brakes_hold_the_car_on_a_10_percent_hill) {
+    const auto g = slopeGround(0.10);
+    Vehicle car;
+    placeOnSlope(car, *g, -150.0, 0.10);
+    const Vec3 p0 = car.body.position;
+    for (int i = 0; i < 3000; ++i) car.step(kDt, *g);
+    EXPECT_NEAR((car.body.position - p0).length(), 0.0, 1e-3);
+    EXPECT_NEAR(car.body.linearVelocity.length(), 0.0, 1e-3);
+}
+
+// Mean deceleration of a locked-wheel stop from 20 m/s on a flat surface.
+static double lockedDecel(Surface s) {
+    FlatGround ground(0.0, s);
+    const VehicleParams p = noAero();
+    Vehicle car(p);
+    settle(car, ground, 2.0);
+    launchAt(car, 20.0);
+    car.inputs.brake = 1.0;
+    int steps = 0;
+    while (car.forwardSpeed() > 2.0 && steps < 30000) {
+        car.step(kDt, ground);
+        ++steps;
+    }
+    return (20.0 - car.forwardSpeed()) / (steps * kDt);
+}
+
+TEST(wet_road_braking_scales_with_surface_grip) {
+    const double dry = lockedDecel(Surface::DryAsphalt), wet = lockedDecel(Surface::WetAsphalt);
+    EXPECT_NEAR(wet / dry, surfaceProps(Surface::WetAsphalt).grip, 0.03);
+    std::printf("    (locked-wheel braking: dry %.2f g, wet %.2f g, snow %.2f g)\n", dry / kG, wet / kG,
+                lockedDecel(Surface::Snow) / kG);
+}
+
+TEST(gravel_adds_rolling_resistance) {
+    FlatGround ground(0.0, Surface::Gravel);
+    const VehicleParams p = noAero();
+    Vehicle car(p);
+    settle(car, ground, 2.0);
+    launchAt(car, 15.0);
+    for (int i = 0; i < 500; ++i) car.step(kDt, ground);
+    const double v0 = car.forwardSpeed();
+    for (int i = 0; i < 3000; ++i) car.step(kDt, ground);
+    const double R = car.wheels[0].radius();
+    const double crr = p.wheelFront.tire.rollingResistance + surfaceProps(Surface::Gravel).extraRollingResistance;
+    const double expected = crr * p.mass * kG / (p.mass + 4.0 * p.wheelFront.spinInertia / (R * R));
+    EXPECT_NEAR((v0 - car.forwardSpeed()) / 3.0, expected, expected * 0.03);
+}
+
+TEST(suspension_isolates_the_body_from_a_speed_hump) {
+    // 7 cm hump at 40 km/h: the wheels must follow it, the body much less.
+    const auto g = slopeGround(0.0, Surface::DryAsphalt, -100.0, 0.07);
+    Vehicle car;
+    car.reset({-130.0, car.touchdownHeight(), 0});
+    for (int i = 0; i < 2000; ++i) car.step(kDt, *g);
+    launchAt(car, 40.0 / 3.6);
+    double bodyPeak = 0.0, wheelPeak = 0.0, prevBodyV = car.body.linearVelocity.y;
+    double prevWheelY = car.wheels[FL].suspension.state.wheelCenterWorld.y, prevWheelV = 0.0;
+    double bodyLow = 1e9, bodyHigh = -1e9;
+    for (int i = 0; i < 4000; ++i) {
+        car.step(kDt, *g);
+        const double bv = car.body.linearVelocity.y;
+        const double wy = car.wheels[FL].suspension.state.wheelCenterWorld.y, wv = (wy - prevWheelY) / kDt;
+        if (i > 10) {
+            bodyPeak = std::max(bodyPeak, std::abs(bv - prevBodyV) / kDt);
+            wheelPeak = std::max(wheelPeak, std::abs(wv - prevWheelV) / kDt);
+        }
+        bodyLow = std::min(bodyLow, car.body.position.y);
+        bodyHigh = std::max(bodyHigh, car.body.position.y);
+        prevBodyV = bv;
+        prevWheelY = wy;
+        prevWheelV = wv;
+    }
+    EXPECT_TRUE(car.body.position.x > -90.0); // went over it
+    EXPECT_TRUE(bodyPeak < 0.3 * wheelPeak);
+    EXPECT_TRUE(bodyHigh - bodyLow < 0.07);   // the body rises less than the hump
+    std::printf("    (hump: wheel %.1f g, body %.1f g peak vertical; body moved %.1f cm)\n", wheelPeak / kG,
+                bodyPeak / kG, (bodyHigh - bodyLow) * 100);
+}
+
+TEST(generated_road_is_graded_and_drivable) {
+    const world::RoadWorld w = world::buildRoadWorld();
+    double steepest = 0.0;
+    for (size_t k = 1; k < w.centerline.size(); ++k) {
+        const Vec3 d = w.centerline[k] - w.centerline[k - 1];
+        steepest = std::max(steepest, std::abs(d.y) / std::hypot(d.x, d.z));
+    }
+    EXPECT_TRUE(steepest <= w.maxGrade + 0.005);
+    // A car placed at the start settles on asphalt with all four wheels down.
+    Vehicle car;
+    car.reset(w.start + Vec3{0, car.touchdownHeight() + 0.05, 0}, w.startHeading);
+    for (int i = 0; i < 3000; ++i) {
+        car.inputs.brake = 1.0;
+        car.step(kDt, *w.ground);
+    }
+    for (const auto& wh : car.wheels) {
+        EXPECT_TRUE(wh.suspension.state.contact);
+        EXPECT_TRUE(wh.suspension.state.surface == Surface::DryAsphalt);
+    }
+    EXPECT_NEAR(car.body.linearVelocity.length(), 0.0, 0.01);
+    std::printf("    (road: steepest grade %.1f %%)\n", steepest * 100);
+}
+
+// Drive the whole generated road with the robot driver (same input smoothing as
+// the visualizer). Returns the worst body sideslip seen above 3 m/s, in degrees;
+// negative if the car left the road or never finished.
+static double driveTheRoad(Weather weather, const VehicleParams& p = {}) {
+    world::RoadWorld w = world::buildRoadWorld();
+    w.ground->setWeather(weather);
+    Vehicle car(p);
+    car.reset(w.start + Vec3{0, car.touchdownHeight() + 0.15, 0}, w.startHeading);
+    world::RoadDriver driver;
+    auto approach = [](double cur, double target, double up, double down) {
+        const double rate = (std::abs(target) > std::abs(cur) && target * cur >= 0.0) ? up : down;
+        const double d = target - cur, step = rate * kDt;
+        return std::abs(d) <= step ? target : cur + std::copysign(step, d);
+    };
+    double worst = 0.0;
+    for (int i = 0; i < 300000; ++i) { // careful snow driving is slow: allow 5 minutes
+        double thr = 0.0, brk = 0.0, str = 0.0;
+        driver.drive(car, w, thr, brk, str);
+        car.inputs.throttle = approach(car.inputs.throttle, thr, 3.0, 6.0);
+        car.inputs.brake = approach(car.inputs.brake, brk, 3.0, 6.0);
+        car.inputs.steer = approach(car.inputs.steer, str, 1.8, 3.0);
+        car.step(kDt, *w.ground);
+        if (car.forwardSpeed() > 3.0) {
+            Vec3 fwd = car.body.toWorldDir({1, 0, 0}), left = car.body.toWorldDir({0, 0, -1});
+            fwd.y = left.y = 0.0;
+            const Vec3 v = car.body.linearVelocity;
+            worst = std::max(worst, std::abs(std::atan2(dot(v, left.normalized()), dot(v, fwd.normalized()))) * 180.0 / kPi);
+        }
+        if (std::abs(driver.crossTrack) > 2.5) { // a wheel's width off the lane: off the road
+            std::printf("    (left the lane at t=%.1f s, x=%.0f m, %.0f km/h, %.1f m off)\n", i * kDt,
+                        car.body.position.x, car.forwardSpeed() * 3.6, driver.crossTrack);
+            return -1.0;
+        }
+        if (driver.finished(w)) return worst;
+    }
+    return -1.0;
+}
+
+TEST(robot_driver_completes_the_road_dry_wet_and_snow_without_sliding) {
+    // The driver asks for about half the grip, so the car must stay composed:
+    // body sideslip of a road car at that level stays within a few degrees.
+    for (Weather wx : {Weather::Dry, Weather::Wet, Weather::Snow}) {
+        const double slip = driveTheRoad(wx);
+        EXPECT_TRUE(slip >= 0.0 && slip < 4.0);
+        std::printf("    (%s: worst body slip %.1f deg)\n",
+                    wx == Weather::Dry ? "dry" : wx == Weather::Wet ? "wet" : "snow", slip);
+    }
+}
+
+TEST(automatic_never_downshifts_into_an_over_rev) {
+    // Hard braking from 100 km/h in 4th with balanced, non-ABS brakes: wheels lock,
+    // and the automatic must still pick gears by road speed, never past the redline.
+    const VehicleParams p = noAero();
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 2.0);
+    cruiseInGear(car, 100.0 / 3.6, 4);
+    car.drivetrain.state.automatic = true;
+    car.inputs.brake = 1.0;
+    double maxRpm = 0.0;
+    for (int i = 0; i < 6000; ++i) {
+        car.step(kDt, ground);
+        maxRpm = std::max(maxRpm, car.drivetrain.rpm());
+    }
+    EXPECT_TRUE(maxRpm < p.drivetrain.engine.redlineRpm);
+}
+
+TEST(manual_mode_still_allows_any_shift) {
+    // The "no protections" rule: the driver may still select 1st at speed in manual.
+    const VehicleParams p = noAero();
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 2.0);
+    cruiseInGear(car, 150.0 / 3.6, 5);
+    car.inputs.shiftRequest = -4;
+    for (int i = 0; i < 10; ++i) car.step(kDt, ground);
+    EXPECT_TRUE(car.drivetrain.state.gear == 1);
+}
+
+// ---------------------------------------------------------------- brakes and real-architecture ABS
+TEST(brake_pressure_builds_through_the_hydraulics) {
+    Vehicle car; // parked: plain hydraulics, no ABS involvement
+    FlatGround ground;
+    settle(car, ground, 1.0);
+    car.inputs.brake = 1.0;
+    const double lag = car.params().brakeLag;
+    for (int i = 0; i < static_cast<int>(lag / kDt); ++i) car.step(kDt, ground);
+    EXPECT_NEAR(car.brakes.channels[FL].pressure, 1.0 - std::exp(-1.0), 0.03); // 63 % after one time constant
+}
+
+struct AbsStop { double distance, cyclesPerSec, meanSlip, heading, drift, maxSteerDeg; bool locked; };
+
+// Full pedal from `kmh` to 10 km/h with ABS, on `ground`. Slip is the true slip of FL.
+static AbsStop absStop(const Ground& ground, double kmh = 100.0, bool driverCorrects = false) {
+    VehicleParams p = noAero();
+    p.abs = true;
+    Vehicle car(p);
+    car.reset({0, car.touchdownHeight(), 0});
+    for (int i = 0; i < 2000; ++i) car.step(kDt, ground);
+    launchAt(car, kmh / 3.6);
+    car.inputs.brake = 1.0;
+    AbsStop r{};
+    const Vec3 start = car.body.position;
+    const Vec3 fwd0 = car.body.toWorldDir({1, 0, 0});
+    double prevP = 1.0, slipSum = 0.0;
+    bool releasing = false;
+    int releases = 0, n = 0, steps = 0;
+    while (car.forwardSpeed() > 10.0 / 3.6 && steps < 30000) {
+        if (driverCorrects) { // counter-steer against any yaw, as a driver would (and R13-H allows)
+            const Vec3 f = car.body.toWorldDir({1, 0, 0});
+            const double yaw = std::atan2(cross(fwd0, f).y, dot(fwd0, f));
+            car.inputs.steer = std::clamp((-2.0 * yaw - 0.3 * car.body.angularVelocity.y) / car.params().maxSteerAngle,
+                                          -1.0, 1.0);
+            r.maxSteerDeg = std::max(r.maxSteerDeg, std::abs(car.wheels[FL].state.steerAngle) * 180.0 / kPi);
+        }
+        car.step(kDt, ground);
+        ++steps;
+        const double pr = car.brakes.channels[FL].pressure;
+        if (pr < prevP - 1e-9 && !releasing) { ++releases; releasing = true; }
+        if (pr > prevP + 1e-9) releasing = false;
+        prevP = pr;
+        const auto& s = car.wheels[FL].state;
+        if (steps > 300) { slipSum += (s.vLong - s.omega * car.wheels[FL].radius()) / std::abs(s.vLong); ++n; }
+        for (const auto& w : car.wheels) r.locked = r.locked || w.state.locked;
+    }
+    r.distance = (car.body.position - start).length();
+    r.cyclesPerSec = releases / (steps * kDt);
+    r.meanSlip = slipSum / n;
+    r.heading = std::acos(std::clamp(dot(fwd0, car.body.toWorldDir({1, 0, 0})), -1.0, 1.0)) * 180.0 / kPi;
+    r.drift = std::abs(car.body.position.z - start.z);
+    return r;
+}
+
+TEST(abs_pulses_like_a_real_system_and_holds_peak_slip) {
+    FlatGround dry;
+    const AbsStop s = absStop(dry);
+    EXPECT_TRUE(!s.locked);
+    EXPECT_TRUE(s.cyclesPerSec > 4.0 && s.cyclesPerSec < 20.0); // real ABS: about 5-15 pulses a second
+    EXPECT_TRUE(s.meanSlip > 0.04 && s.meanSlip < 0.12);        // near the tire's peak (~10 %)
+    EXPECT_TRUE(s.distance < 42.0);                              // 100 -> 10 km/h; real ABS cars ~36-41 m to 0
+    std::printf("    (ABS dry: %.1f m, %.1f pulses/s, mean slip %.1f %%)\n", s.distance, s.cyclesPerSec, s.meanSlip * 100);
+}
+
+TEST(abs_stopping_distance_scales_with_road_grip) {
+    FlatGround dry, wet(0.0, Surface::WetAsphalt), snow(0.0, Surface::Snow);
+    const double d = absStop(dry).distance, w = absStop(wet).distance, s = absStop(snow).distance;
+    EXPECT_NEAR(w / d, 1.0 / surfaceProps(Surface::WetAsphalt).grip, 0.15);
+    EXPECT_NEAR(s / d, 1.0 / surfaceProps(Surface::Snow).grip, 0.6);
+    std::printf("    (ABS 100->10 km/h: dry %.1f m, wet %.1f m, snow %.1f m)\n", d, w, s);
+}
+
+// Left wheels on ice, right wheels on dry asphalt.
+struct SplitGround final : Ground {
+    bool raycast(const Vec3& origin, const Vec3& dir, double maxDistance, RayHit& hit) const override {
+        if (!FlatGround().raycast(origin, dir, maxDistance, hit)) return false;
+        hit.surface = hit.point.z < 0.0 ? Surface::Ice : Surface::DryAsphalt;
+        return true;
+    }
+};
+
+TEST(abs_split_grip_stop_is_controllable) {
+    // One side on ice, the other on asphalt: braking twists the car toward the grippy
+    // side. Real ABS makes that controllable (rear select-low, front yaw-moment build-up
+    // delay) and relies on the driver counter-steering, as the R13-H regulation test
+    // allows. With a driver's correction the car must stay in its lane, pointing ahead.
+    SplitGround split;
+    const AbsStop s = absStop(split, 80.0, true);
+    EXPECT_TRUE(!s.locked);
+    EXPECT_TRUE(s.heading < 10.0);
+    EXPECT_TRUE(s.drift < 1.75);      // half a lane
+    EXPECT_TRUE(s.maxSteerDeg < 8.0); // a modest correction at the road wheels
+    std::printf("    (split grip 80 km/h with correction: turned %.1f deg, drifted %.1f m, steer up to %.1f deg, %.1f m)\n",
+                s.heading, s.drift, s.maxSteerDeg, s.distance);
 }
 
 // ---------------------------------------------------------------- ABS

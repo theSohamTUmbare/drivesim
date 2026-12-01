@@ -19,6 +19,10 @@ struct SuspensionParams {
     double rollCenterHeight = 0.0; // m above the road: where the linkage carries lateral force into the body
     double staticCamber = 0.0;     // rad at ride height, + = top of the wheel leans outward
     double camberGain = 0.0;       // rad of camber per m of compression from ride height (usually negative)
+    // Lateral-force compliance steer: rubber bushings let each wheel steer slightly
+    // under its own cornering force. + = the understeer direction (front wheels toe
+    // out of the turn, rear wheels steer with it). rad per N at this wheel.
+    double complianceSteer = 0.0;
 
     double rideCompression = 0.0;  // m, compression at static ride height (computed by the vehicle)
 };
@@ -44,6 +48,7 @@ struct SuspensionState {
     Vec3 wheelCenterWorld;
     Vec3 contactPoint;
     Vec3 contactNormal{0, 1, 0};
+    Surface surface = Surface::DryAsphalt;
 
     double prevMountVel = 0.0;    // mount velocity along the strut, last step (for its acceleration)
     bool started = false;

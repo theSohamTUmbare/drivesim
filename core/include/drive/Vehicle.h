@@ -2,6 +2,7 @@
 #include <array>
 #include <string>
 
+#include "Brakes.h"
 #include "Drivetrain.h"
 #include "Ground.h"
 #include "RigidBody.h"
@@ -50,15 +51,15 @@ struct VehicleParams {
 
     // Brakes (N·m per wheel at full pedal)
     double brakeTorqueFront = 3000.0;
-    double brakeTorqueRear = 1800.0;
+    double brakeTorqueRear = 1400.0;   // balanced so the fronts lock first (see docs/proving-ground.md)
     double handbrakeTorque = 2500.0;   // rear wheels
 
-    // Anti-lock brakes: per wheel, release pressure the moment the wheel slips
-    // past absTargetSlip, rebuild it when the wheel recovers. Off = a bare
-    // hydraulic system where a hard stop locks the wheels.
+    double brakeLag = 0.06;            // s, hydraulic pressure build-up time constant
+
+    // Anti-lock brakes (+ EBD), see Brakes.h. Off = a bare hydraulic system where a
+    // hard stop locks the wheels, as on cars before ABS.
     bool abs = false;
-    double absTargetSlip = 0.10;       // braking slip ratio the ABS aims to stay under
-    double absMinSpeed = 1.5;          // m/s; below this ABS lets the wheels stop
+    double absTargetSlip = 0.10;       // braking slip the ABS aims to stay under
 
     // Engine -> clutch -> gearbox -> differential
     DrivetrainParams drivetrain = defaultDrivetrain();
@@ -91,16 +92,16 @@ public:
     Drivetrain drivetrain;
     VehicleInputs inputs;
 
-    // ABS: share of the pedal's pressure each wheel is getting (1 = all of it).
-    std::array<double, 4> absPressure{1.0, 1.0, 1.0, 1.0};
-    bool absActive = false; // modulating this step
+    BrakeSystem brakes;     // hydraulics + ABS
+    bool absActive = false; // ABS modulating this step
 
 private:
     void applySteering();
-    void applyBrakes(double dt);
+
     void applyAntiRollBars();
 
     VehicleParams m_params;
+    double m_prevForwardSpeed = 0.0; // for the accelerometer reading
 };
 
 } // namespace drive

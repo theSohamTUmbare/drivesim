@@ -9,9 +9,13 @@
 //   R          reset car         1..4       kick a corner
 //   T          10x slow motion   P          pause
 //   C          chase / orbit camera, RMB drag orbit, wheel = zoom
+//   G          weather: dry -> wet -> snow (road world)
+//   O          autopilot: the robot driver follows the right-hand lane
 //
-// drive_viz [--car data/cars/x.json] [--demo --frames N --screenshot out.png]
-//   --demo drives a scripted launch + turn; renders N frames, saves, exits.
+// drive_viz [--car data/cars/x.json] [--world road|flat]
+//           [--demo --frames N --screenshot out.png]
+//   --demo engages the autopilot (road) or a scripted launch (flat);
+//   renders N frames, saves a screenshot, exits.
 
 #include <algorithm>
 #include <array>
@@ -21,14 +25,19 @@
 #include <cstring>
 #include <deque>
 #include <filesystem>
+#include <memory>
 #include <string>
+#include <vector>
 
 #include "raylib.h"
 #include "rlgl.h"
 
 #include "drive/Simulation.h"
 #include "drive/Vehicle.h"
+#include "drive/Heightfield.h"
 #include "drive/load/CarLoader.h"
+#include "drive/world/RoadDriver.h"
+#include "drive/world/RoadWorld.h"
 
 using namespace drive;
 
@@ -128,18 +137,98 @@ void drawBar(int x, int y, int w, const char* label, double v, Color col) {
     DrawRectangle(x + 52, y + 1, (int)(w * std::clamp(v, 0.0, 1.0)), 8, col);
 }
 
+Color surfaceColor(Surface s) {
+    switch (s) {
+        case Surface::DryAsphalt: return {62, 64, 68, 255};
+        case Surface::WetAsphalt: return {34, 38, 48, 255};
+        case Surface::Gravel: return {150, 134, 108, 255};
+        case Surface::Grass: return {72, 118, 56, 255};
+        case Surface::Snow: return {232, 236, 242, 255};
+        case Surface::Ice: return {188, 218, 238, 255};
+        default: return MAGENTA;
+    }
+}
+
+const char* shortSurface(Surface s) {
+    switch (s) {
+        case Surface::DryAsphalt: return "asphalt";
+        case Surface::WetAsphalt: return "wet";
+        case Surface::Gravel: return "gravel";
+        case Surface::Grass: return "grass";
+        case Surface::Snow: return "snow";
+        case Surface::Ice: return "ice";
+        default: return "?";
+    }
+}
+
+// The terrain as raylib meshes, in chunks: raylib's 16-bit indices address at
+// most 65,535 vertices per mesh. Every `stride` grid points, coloured by surface
+// (after weather) and shaded by slope toward a fixed sun.
+std::vector<Model> buildTerrain(const HeightfieldGround& g, int stride) {
+    std::vector<Model> models;
+    const int nx = (g.sizeX() - 1) / stride + 1, nz = (g.sizeZ() - 1) / stride + 1;
+    const int chunk = 128;
+    const Vec3 sun = Vec3{0.4, 1.0, 0.3}.normalized();
+    for (int cz = 0; cz < nz - 1; cz += chunk)
+        for (int cx = 0; cx < nx - 1; cx += chunk) {
+            const int w = std::min(chunk, nx - 1 - cx), h = std::min(chunk, nz - 1 - cz);
+            Mesh m{};
+            m.vertexCount = (w + 1) * (h + 1);
+            m.triangleCount = w * h * 2;
+            m.vertices = static_cast<float*>(MemAlloc(static_cast<unsigned>(m.vertexCount * 3 * sizeof(float))));
+            m.colors = static_cast<unsigned char*>(MemAlloc(static_cast<unsigned>(m.vertexCount * 4)));
+            m.indices = static_cast<unsigned short*>(
+                MemAlloc(static_cast<unsigned>(m.triangleCount * 3 * sizeof(unsigned short))));
+            for (int j = 0; j <= h; ++j)
+                for (int i = 0; i <= w; ++i) {
+                    const int gi = (cx + i) * stride, gj = (cz + j) * stride;
+                    const double x = g.originX() + gi * g.spacing(), z = g.originZ() + gj * g.spacing();
+                    const int v = j * (w + 1) + i;
+                    m.vertices[v * 3 + 0] = static_cast<float>(x);
+                    m.vertices[v * 3 + 1] = static_cast<float>(g.heightAt(gi, gj));
+                    m.vertices[v * 3 + 2] = static_cast<float>(z);
+                    const Color c = surfaceColor(g.weathered(g.baseSurfaceAt(gi, gj)));
+                    const double shade = 0.55 + 0.45 * std::max(0.0, dot(g.normal(x, z), sun));
+                    m.colors[v * 4 + 0] = static_cast<unsigned char>(c.r * shade);
+                    m.colors[v * 4 + 1] = static_cast<unsigned char>(c.g * shade);
+                    m.colors[v * 4 + 2] = static_cast<unsigned char>(c.b * shade);
+                    m.colors[v * 4 + 3] = 255;
+                }
+            int k = 0;
+            for (int j = 0; j < h; ++j)
+                for (int i = 0; i < w; ++i) {
+                    const auto a = static_cast<unsigned short>(j * (w + 1) + i);
+                    const auto b = static_cast<unsigned short>(a + 1);
+                    const auto c = static_cast<unsigned short>(a + (w + 1));
+                    const auto d = static_cast<unsigned short>(c + 1);
+                    // Counter-clockwise seen from above, so the faces point up.
+                    m.indices[k++] = a; m.indices[k++] = c; m.indices[k++] = b;
+                    m.indices[k++] = b; m.indices[k++] = c; m.indices[k++] = d;
+                }
+            UploadMesh(&m, false);
+            models.push_back(LoadModelFromMesh(m));
+        }
+    return models;
+}
+
+void unloadTerrain(std::vector<Model>& models) {
+    for (auto& m : models) UnloadModel(m);
+    models.clear();
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
     int autoFrames = 0;
-    bool demo = false;
+    bool demo = false, roadWorld = true;
     std::string screenshot;
-    std::filesystem::path carFile = std::filesystem::path(DRIVE_DATA_DIR) / "cars" / "sedan_rwd.json";
+    std::filesystem::path carFile = std::filesystem::path(DRIVE_DATA_DIR) / "cars" / "sedan_rwd_modern.json";
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) autoFrames = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
         else if (!std::strcmp(argv[i], "--car") && i + 1 < argc) carFile = argv[++i];
         else if (!std::strcmp(argv[i], "--demo")) demo = true;
+        else if (!std::strcmp(argv[i], "--world") && i + 1 < argc) roadWorld = std::strcmp(argv[++i], "flat") != 0;
     }
 
     VehicleParams params;
@@ -154,10 +243,20 @@ int main(int argc, char** argv) {
     InitWindow(1280, 720, TextFormat("drivecore - %s", params.name.c_str()));
     SetTargetFPS(60);
 
-    FlatGround ground;
+    FlatGround flat;
+    world::RoadWorld road;
+    if (roadWorld) road = world::buildRoadWorld();
+    const Ground& ground = roadWorld ? static_cast<const Ground&>(*road.ground) : flat;
+    std::vector<Model> terrain;
+    if (roadWorld) terrain = buildTerrain(*road.ground, 2);
+
     Vehicle car(params);
-    const Vec3 dropPos{0, car.touchdownHeight() + 0.15, 0};
-    car.reset(dropPos);
+    const Vec3 dropPos = roadWorld ? road.start + Vec3{0, car.touchdownHeight() + 0.15, 0}
+                                   : Vec3{0, car.touchdownHeight() + 0.15, 0};
+    const Quat dropHeading = roadWorld ? road.startHeading : Quat{};
+    car.reset(dropPos, dropHeading);
+    world::RoadDriver autopilot;
+    bool autopilotOn = demo && roadWorld;
 
     Simulation sim(1000.0, [&](double dt) { car.step(dt, ground); });
     Telemetry telemetry;
@@ -171,6 +270,7 @@ int main(int argc, char** argv) {
     cam.projection = CAMERA_PERSPECTIVE;
 
     double throttle = 0, brake = 0, steer = 0, hand = 0;
+    double keyTime[3] = {0, 0, 0}; // how long throttle / brake / steer keys have been held
     int frame = 0;
     int lastSteps = 0;
     while (!WindowShouldClose()) {
@@ -183,18 +283,46 @@ int main(int argc, char** argv) {
         double tSteer = ((IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) ? 1.0 : 0.0) -
                         ((IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) ? 1.0 : 0.0);
         double tHand = IsKeyDown(KEY_SPACE) ? 1.0 : 0.0;
-        if (demo) { // scripted: full-throttle launch through the gears, then a gentle left-hander
+        if (autopilotOn) {
+            autopilot.drive(car, road, tThrottle, tBrake, tSteer);
+            tHand = 0.0;
+        } else if (demo) { // scripted: full-throttle launch through the gears, then a gentle left-hander
             tThrottle = t < 9.0 ? 1.0 : 0.5;
             tSteer = t < 9.0 ? 0.0 : 0.15;
             tBrake = tHand = 0.0;
         }
-        // Keyboard assist only (not physics): less steering lock at speed.
+        // Keyboard assist only (not physics): a key is all-or-nothing, so a full press
+        // steers to what the tires can use at this speed: the geometry for 1 g of
+        // cornering, atan(L * g / v^2), plus ~2 degrees for the front tires' slip angle.
+        // Measured headless: this holds ~0.87-0.89 g from 50 to 130 km/h with the front
+        // tires near their peak; more lock only scrubs them past it. A slide is still
+        // possible (throttle, brakes, weight transfer), just not from one key tap.
         const double speed = car.forwardSpeed();
-        const double steerLimit = 1.0 / (1.0 + std::abs(speed) / 20.0);
-        throttle = approach(throttle, tThrottle, 3.0, 6.0, frameDt);
-        brake = approach(brake, tBrake, 3.0, 6.0, frameDt);
+        const double v2 = std::max(speed * speed, 1.0);
+        const double keyLimit = (std::atan(params.wheelbase * 9.81 / v2) + 2.0 * PI / 180.0) / params.maxSteerAngle;
+        const double steerLimit = autopilotOn ? 1.0 : std::min(1.0, keyLimit);
+        // Progressive keys (input aid, not physics): the longer a key is held, the
+        // further the pedal / wheel goes, like a foot and hands. A tap is gentle.
+        auto held = [&](double& timer, bool down) { timer = down ? timer + frameDt : 0.0; return timer; };
+        const double tThr = held(keyTime[0], tThrottle > 0.0), tBrk = held(keyTime[1], tBrake > 0.0);
+        const double tStr = held(keyTime[2], tSteer != 0.0);
+        if (autopilotOn) {
+            throttle = approach(throttle, tThrottle, 3.0, 6.0, frameDt);
+            brake = approach(brake, tBrake, 3.0, 6.0, frameDt);
+            steer = approach(steer, tSteer, 1.8, 3.0, frameDt);
+        } else {
+            // Throttle: 20 % at once, then +1.2 per s (full after ~0.65 s); lifts fast.
+            throttle = tThrottle > 0.0 ? std::min(1.0, 0.2 + 1.2 * tThr) : approach(throttle, 0.0, 6.0, 6.0, frameDt);
+            // Brake: 25 % at once (pads on), then +1.0 per s (full after ~0.75 s); releases fast.
+            brake = tBrake > 0.0 ? std::min(1.0, 0.25 + 1.0 * tBrk) : approach(brake, 0.0, 6.0, 6.0, frameDt);
+            // Steering: starts slow for small corrections (12 deg/s at the wheels) and
+            // speeds up the longer the key is held (40 deg/s after 0.5 s); returns at 45 deg/s.
+            const double degPerS = 12.0 + 28.0 * std::min(1.0, tStr / 0.5);
+            const double inRate = degPerS * PI / 180.0 / params.maxSteerAngle;
+            const double outRate = 45.0 * PI / 180.0 / params.maxSteerAngle;
+            steer = approach(steer, tSteer * steerLimit, inRate, outRate, frameDt);
+        }
         hand = approach(hand, tHand, 8.0, 8.0, frameDt);
-        steer = approach(steer, tSteer * steerLimit, 1.8, 3.0, frameDt);
         car.inputs.throttle = throttle;
         car.inputs.brake = brake;
         car.inputs.handbrake = hand;
@@ -203,7 +331,19 @@ int main(int argc, char** argv) {
         if (IsKeyPressed(KEY_E)) car.inputs.shiftRequest += 1;
         if (IsKeyPressed(KEY_Q)) car.inputs.shiftRequest -= 1;
         if (IsKeyPressed(KEY_M)) car.drivetrain.state.automatic = !car.drivetrain.state.automatic;
-        if (IsKeyPressed(KEY_R)) car.reset(dropPos);
+        if (IsKeyPressed(KEY_R)) {
+            car.reset(dropPos, dropHeading);
+            autopilot = {};
+        }
+        if (IsKeyPressed(KEY_O) && roadWorld) autopilotOn = !autopilotOn;
+        if (IsKeyPressed(KEY_G) && roadWorld) {
+            const Weather next = road.ground->weather() == Weather::Dry   ? Weather::Wet
+                                 : road.ground->weather() == Weather::Wet ? Weather::Snow
+                                                                          : Weather::Dry;
+            road.ground->setWeather(next);
+            unloadTerrain(terrain);
+            terrain = buildTerrain(*road.ground, 2);
+        }
         if (IsKeyPressed(KEY_P)) sim.paused = !sim.paused;
         if (IsKeyPressed(KEY_T)) sim.timeScale = (sim.timeScale < 1.0) ? 1.0 : 0.1;
         if (IsKeyPressed(KEY_C)) chaseCam = !chaseCam;
@@ -241,15 +381,21 @@ int main(int argc, char** argv) {
 
         // ---- draw world
         BeginDrawing();
-        ClearBackground({34, 38, 46, 255});
+        ClearBackground(roadWorld ? Color{150, 178, 205, 255} : Color{34, 38, 46, 255});
         BeginMode3D(cam);
-        DrawPlane({target.x, 0, target.z}, {2000, 2000}, {58, 62, 70, 255});
-        rlPushMatrix(); // grid snapped to whole metres so it stays fixed to the world
-        rlTranslatef(std::floor(target.x / 10.f) * 10.f, 0.002f, std::floor(target.z / 10.f) * 10.f);
-        DrawGrid(160, 1.0f);
-        rlPopMatrix();
-        for (int i = -20; i <= 20; ++i) // distance markers every 25 m along X
-            DrawCube({i * 25.f, 0.4f, -6.f}, 0.2f, 0.8f, 0.2f, {255, 150, 60, 255});
+        if (roadWorld) {
+            for (const auto& m : terrain) DrawModel(m, {0, 0, 0}, 1.0f, WHITE);
+            for (const auto& lm : road.landmarks) // orange posts at the hump, pothole and rough patch
+                DrawCube(toRl(lm.position + Vec3{0, 1.0, -6.0}), 0.2f, 2.0f, 0.2f, {255, 150, 60, 255});
+        } else {
+            DrawPlane({target.x, 0, target.z}, {2000, 2000}, {58, 62, 70, 255});
+            rlPushMatrix(); // grid snapped to whole metres so it stays fixed to the world
+            rlTranslatef(std::floor(target.x / 10.f) * 10.f, 0.002f, std::floor(target.z / 10.f) * 10.f);
+            DrawGrid(160, 1.0f);
+            rlPopMatrix();
+            for (int i = -20; i <= 20; ++i) // distance markers every 25 m along X
+                DrawCube({i * 25.f, 0.4f, -6.f}, 0.2f, 0.8f, 0.2f, {255, 150, 60, 255});
+        }
 
         const auto& P = car.params();
         pushBodyTransform(car.body);
@@ -296,7 +442,7 @@ int main(int argc, char** argv) {
         const int sw = GetScreenWidth();
         const auto& ds = car.drivetrain.state;
         const auto& ep = car.params().drivetrain.engine;
-        DrawRectangle(10, 10, 420, 294, kPanel);
+        DrawRectangle(10, 10, 440, 300, kPanel);
         DrawText(TextFormat("%5.0f km/h", std::abs(speed) * 3.6), 20, 16, 30, RAYWHITE);
         const char* gearText = ds.gear < 0 ? "R" : ds.gear == 0 ? "N" : TextFormat("%d", ds.gear);
         DrawText(gearText, 196, 16, 30, ds.gear < 0 ? ORANGE : ds.shiftTimer > 0.0 ? YELLOW : GREEN);
@@ -333,10 +479,18 @@ int main(int argc, char** argv) {
         DrawText(TextFormat("body roll %+4.1f deg    steering aligning torque %4.0f Nm", car.rollAngle() * 180.0 / PI,
                             aligning),
                  20, 206, 10, LIGHTGRAY);
-        DrawText(params.name.c_str(), 20, 226, 10, LIGHTGRAY);
-        DrawText("W/S throttle-brake  A/D steer  SPACE handbrake", 20, 244, 10, GRAY);
-        DrawText("E/Q gear up-down (auto: Q stopped = R)  M auto/manual", 20, 258, 10, GRAY);
-        DrawText("R reset  1-4 kick  T slow-mo  P pause  C camera", 20, 272, 10, GRAY);
+        std::string under = "under tires:";
+        for (int i = 0; i < 4; ++i)
+            under += std::string("  ") + kWheelNames[i] + " " +
+                     (car.wheels[i].suspension.state.contact ? shortSurface(car.wheels[i].suspension.state.surface) : "air");
+        DrawText(under.c_str(), 20, 222, 10, LIGHTGRAY);
+        const char* weatherName = !roadWorld ? "" : road.ground->weather() == Weather::Dry ? "  |  dry"
+                                              : road.ground->weather() == Weather::Wet ? "  |  WET" : "  |  SNOW";
+        DrawText(TextFormat("%s%s%s", params.name.c_str(), weatherName, autopilotOn ? "  |  AUTOPILOT" : ""), 20, 238,
+                 10, autopilotOn ? YELLOW : LIGHTGRAY);
+        DrawText("W/S throttle-brake  A/D steer  SPACE handbrake  O autopilot", 20, 256, 10, GRAY);
+        DrawText("E/Q gear up-down (auto: Q stopped = R)  M auto/manual  G weather", 20, 270, 10, GRAY);
+        DrawText("R reset  1-4 kick  T slow-mo  P pause  C camera", 20, 284, 10, GRAY);
 
         drawChart(telemetry, sw - 420, 10, 410, 120, 0.25f);
         drawFrictionCircles(car, sw - 240, 140);
@@ -349,6 +503,7 @@ int main(int argc, char** argv) {
         }
     }
 
+    unloadTerrain(terrain);
     CloseWindow();
     return 0;
 }

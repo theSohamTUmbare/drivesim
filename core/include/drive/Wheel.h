@@ -17,7 +17,8 @@ struct WheelState {
     double omega = 0.0;      // rad/s, + = rolling forward
     double spinAngle = 0.0;  // rad, for drawing
     // Inputs for this step (set by the vehicle)
-    double steerAngle = 0.0;  // rad, + = left
+    double steerAngle = 0.0;  // rad, + = left (from the steering)
+    double complianceSteer = 0.0; // rad added by bushing compliance (+ = left)
     double driveTorque = 0.0; // N·m delivered by the drivetrain last step (telemetry)
     double brakeTorque = 0.0; // N·m capacity (always opposes spin)
     // Contact patch kinematics, tire frame
@@ -35,6 +36,7 @@ struct WheelState {
     double usage = 0.0;     // friction ellipse use 0..1
     double Mz = 0.0;        // N·m self-aligning torque (+ = back toward travel direction)
     double camber = 0.0;    // rad relative to the road, + = top leans outward
+    double rollingResistance = 0.0; // Crr now: tire's own + the surface's
     bool locked = false;    // brakes holding the wheel still
 };
 

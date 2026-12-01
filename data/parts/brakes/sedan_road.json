@@ -1,8 +1,9 @@
 {
   "type": "brakes",
-  "name": "Road sedan brakes, no ABS",
+  "name": "Road sedan brakes, balanced, no ABS",
   "front_torque_nm": 3000,
-  "rear_torque_nm": 1800,
+  "rear_torque_nm": 1400,
   "handbrake_torque_nm": 2500,
+  "hydraulic_lag_s": 0.06,
   "abs": false
 }

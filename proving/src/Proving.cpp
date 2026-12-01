@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <numbers>
 
 namespace drive::proving {
@@ -103,6 +104,7 @@ BrakingResult runBraking(const VehicleParams& p, BrakeStyle style, double fromKm
     const double targetSlip = -0.9 * p.wheelFront.tire.peakSlipRatio;
     double pedal = 0.0, t = 0.0;
     bool foundLimit = false;
+    double reactTimer = 0.0;
     while (car.forwardSpeed() > 0.05 && t < 30.0) {
         if (style == BrakeStyle::Stamp) {
             pedal = std::min(1.0, pedal + kDt / 0.1); // ~0.1 s to push the pedal down
@@ -119,11 +121,15 @@ BrakingResult runBraking(const VehicleParams& p, BrakeStyle style, double fromKm
             // Find the pressure where a wheel starts to lock, back off to 90 % of
             // it and hold, creeping up slowly as the car (and the load) changes.
             // Reacting harder past the peak only makes the lock-release cycle bigger.
-            if (worst < targetSlip) {
-                pedal *= 0.9;
+            // React like a person: one back-off, then ~0.1 s before reacting again
+            // (the brake pressure needs a moment to follow the foot).
+            reactTimer = std::max(0.0, reactTimer - kDt);
+            if (worst < targetSlip && reactTimer <= 0.0) {
+                pedal *= 0.95;
                 foundLimit = true;
-            } else {
-                pedal = std::min(1.0, pedal + kDt * (foundLimit ? 0.15 : 2.0));
+                reactTimer = 0.12;
+            } else if (worst >= targetSlip) {
+                pedal = std::min(1.0, pedal + kDt * (foundLimit ? 0.15 : 2.0)); // squeeze, then creep
             }
         }
         car.inputs.brake = pedal;
@@ -143,8 +149,10 @@ BrakingResult runBraking(const VehicleParams& p, BrakeStyle style, double fromKm
 SkidpadResult runSkidpad(const VehicleParams& p, double radius) {
     FlatGround ground;
     Vehicle car = settledCar(p, ground);
-    double target = 8.0;
-    setCruising(car, target, true);
+    double target = 4.0;
+    // Steady-state cornering is driven in one fixed gear (no shifts mid-measurement):
+    // 2nd gear covers the skidpad's speed range at ~2500-5000 rpm.
+    setCruising(car, target, false, 0.0, 2);
 
     const Vec3 center{0, 0, -radius}; // circle to the left; the car starts on it heading +X
     const double L = p.wheelbase, rearOffset = p.wheelbase - p.cgToFront;
@@ -155,9 +163,10 @@ SkidpadResult runSkidpad(const VehicleParams& p, double radius) {
     r.ackermannDeg = std::atan(L / radius) * 180.0 / kPi;
 
     // Speed up in small steps; each must be held 5 s while staying on the line.
+    double lineIntegral = 0.0;
     for (int stage = 0; stage < 200; ++stage) {
         const int hold = 5000, judge = 2000;
-        double worstErr = 0.0, latSum = 0.0, steerSum = 0.0, speedSum = 0.0;
+        double worstErr = 0.0, latSum = 0.0, steerSum = 0.0, speedSum = 0.0, betaSum = 0.0, fSum = 0.0, rSum = 0.0;
         bool spun = false, saturated = false;
         for (int i = 0; i < hold; ++i) {
             // Pure pursuit from the rear axle to a point `lookahead` ahead on the circle.
@@ -170,7 +179,13 @@ SkidpadResult runSkidpad(const VehicleParams& p, double radius) {
             const Vec3 d = aim - rear;
             const double alpha = std::atan2(dot(d, left), dot(d, fwd));
             const double ld = std::sqrt(d.x * d.x + d.z * d.z);
-            const double steer = std::atan(2.0 * L * std::sin(alpha) / ld);
+            // Plus a correction for sitting wide of the line (integral of the radius
+            // error): pure pursuit alone only steers more once the car has already
+            // drifted, so an understeering car settles wide before its tires peak.
+            const Vec3 cg = car.body.position - center;
+            const double radiusErr = std::sqrt(cg.x * cg.x + cg.z * cg.z) - radius; // + = wide
+            lineIntegral = std::clamp(lineIntegral + radiusErr * kDt, -2.0, 2.0);
+            const double steer = std::atan(2.0 * L * std::sin(alpha) / ld) + 0.02 * radiusErr + 0.02 * lineIntegral;
             car.inputs.steer = std::clamp(steer / p.maxSteerAngle, -1.0, 1.0);
             holdSpeed(car, target);
             car.step(kDt, ground);
@@ -184,16 +199,36 @@ SkidpadResult runSkidpad(const VehicleParams& p, double radius) {
                 latSum += car.forwardSpeed() * car.body.angularVelocity.y;
                 steerSum += 0.5 * (car.wheels[FL].state.steerAngle + car.wheels[FR].state.steerAngle);
                 speedSum += car.forwardSpeed();
+                betaSum += sideslip;
+                fSum += 0.5 * (car.wheels[FL].state.slipAngle + car.wheels[FR].state.slipAngle);
+                rSum += 0.5 * (car.wheels[RL].state.slipAngle + car.wheels[RR].state.slipAngle);
                 saturated = saturated || std::abs(car.inputs.steer) >= 1.0;
             }
         }
         const bool held = !spun && !saturated && worstErr < 1.0 && speedSum / judge > target - 0.3;
-        if (!held) break;
+        if (!held) {
+            r.limitedBy = spun ? "spun" : saturated ? "steering lock" : worstErr >= 1.0 ? "ran wide of the line"
+                                                                                          : "could not hold speed";
+            char buf[96];
+            std::snprintf(buf, sizeof buf, " at %.1f km/h (line error %.2f m)", target * 3.6, worstErr);
+            r.limitedBy += buf;
+            break;
+        }
         r.maxLatG = latSum / judge / kG;
         r.speedKmh = speedSum / judge * 3.6;
         r.steerDeg = steerSum / judge * 180.0 / kPi;
+        const double toDeg = 180.0 / kPi / judge;
+        r.curve.push_back({r.speedKmh, r.maxLatG, r.steerDeg, betaSum * toDeg, fSum * toDeg, rSum * toDeg});
         target += 0.25;
     }
+    // Least-squares slope of (steer - Ackermann) against lateral g, below 0.4 g.
+    double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
+    for (const auto& c : r.curve)
+        if (c.latG > 0.05 && c.latG < 0.4) {
+            const double y = c.steerDeg - r.ackermannDeg;
+            n += 1; sx += c.latG; sy += y; sxx += c.latG * c.latG; sxy += c.latG * y;
+        }
+    if (n >= 3) r.understeerDegPerG = (n * sxy - sx * sy) / (n * sxx - sx * sx);
     return r;
 }
 

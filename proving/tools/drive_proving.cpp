@@ -44,7 +44,8 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--out") && i + 1 < argc) out = argv[++i];
         else cars.emplace_back(argv[i]);
     }
-    if (cars.empty()) cars = {data / "cars" / "sedan_rwd.json", data / "cars" / "sedan_rwd_sport.json"};
+    if (cars.empty())
+        cars = {data / "cars" / "sedan_rwd.json", data / "cars" / "sedan_rwd_modern.json", data / "cars" / "sedan_rwd_sport.json"};
 
     std::vector<proving::Report> reports;
     for (const auto& c : cars) {
@@ -68,6 +69,7 @@ int main(int argc, char** argv) {
         {"100-0 km/h, full pedal (m)", [](auto& r) { return fmt("%.1f", r.brakeStamp.distance) + (r.brakeStamp.wheelsLocked ? " (locked)" : ""); }, ""},
         {"100-0 km/h, threshold (m)", [](auto& r) { return fmt("%.1f", r.brakeThreshold.distance); }, "36 - 41 (with ABS)"},
         {"  mean decel, threshold (g)", [](auto& r) { return fmt("%.2f", r.brakeThreshold.meanDecelG); }, ""},
+        {"Understeer gradient (deg/g)", [](auto& r) { return fmt("%.2f", r.skidpad.understeerDegPerG); }, "2 - 3"},
         {"Skidpad 40 m radius (g)", [](auto& r) { return fmt("%.2f", r.skidpad.maxLatG); }, "0.80 - 0.88"},
         {"  speed on skidpad (km/h)", [](auto& r) { return fmt("%.0f", r.skidpad.speedKmh); }, ""},
         {"  steer vs geometry (deg)", [](auto& r) { return fmt("%.1f", r.skidpad.steerDeg) + " vs " + fmt("%.1f", r.skidpad.ackermannDeg); }, ""},

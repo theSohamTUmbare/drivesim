@@ -90,6 +90,8 @@ integration of each part's own torques → constraint solve → write back.
 
 ### Driver aids (not physics)
 
+*Fixed after a road-driving bug hunt (see "Lessons" below).*
+
 Keyboard players have no clutch pedal, so two aids operate the real parts:
 
 - **Auto clutch:** bites progressively as revs rise (higher throttle means a higher
@@ -98,7 +100,41 @@ Keyboard players have no clutch pedal, so two aids operate the real parts:
   `auto_downshift_rpm`, and switches between D and R at a standstill. Throttle is cut
   and the clutch opened during the `shift_time_s` of each shift.
 
-Manual mode (`M` in the visualizer) shifts on request; the auto clutch still works the pedal.
+- **Shift schedule:** shift points blend with a smoothed throttle, from
+  `light_upshift_rpm` / `light_downshift_rpm` (gentle) to `auto_upshift_rpm` /
+  `auto_downshift_rpm` (flat out), like a real automatic's schedule.
+- Downshifts are judged on the **car's road speed** (not the driven wheels, which can be
+  locked or spinning) and never into a gear that would exceed the upshift point.
+- Each gear is **held at least 1 s**, so wheelspin can't make the gearbox hunt.
+- **Rev-matching:** during a shift the actuator blips the engine to the new gear's road
+  speed (capped below the redline), so the clutch doesn't jerk the driven wheels.
+- The auto clutch only locks **above idle**. At a standstill, a stalled engine and locked
+  wheels both read 0, which must never count as synchronised.
+
+Manual mode (`M` in the visualizer) shifts on request with **no restriction**: any
+gear at any speed (the "no protections" rule). The auto clutch still works the pedal.
+
+### Lessons: why the car kept spinning on the road
+
+Replaying the autopilot headless showed a chain of real-world mechanisms, each made worse
+by a bug or a bad default:
+
+1. Braking in the wet, the **rear-biased brakes** (1800 Nm) locked the rears first. The
+   reference sedan now uses the balanced 1400 Nm from the brake study.
+2. With the rears locked, the automatic read their speed as the car's and **downshifted to
+   1st at 66 km/h**, which needs 7,170 rpm against a 6,800 rpm redline. Re-engaging dragged
+   the rear wheels to a full lock and the car spun. Fixed: downshifts use road speed and
+   never over-rev.
+3. On snow, the auto clutch **re-locked at 0 rpm** with the wheels locked, stalling the
+   engine. Fixed: lock only above idle.
+4. On snow, the gearbox stayed in **1st at 50 km/h** (it only upshifted at 6,300 rpm), and
+   engine braking in 1st dragged the rear tires past their peak: lift-off oversteer. Fixed:
+   throttle-dependent shift schedule.
+5. Real physics, kept: flooring a rear-drive car on snow spins the rear (the friction
+   ellipse leaves no grip for turning), and an 8 % snowy hill is at the limit of what two
+   driven touring tires can climb. The robot driver now has a skilled driver's feel: it
+   eases off for wheelspin, for wheel lock, and when the driven tires near their grip
+   budget.
 
 ## Friction losses and ABS
 
@@ -106,12 +142,7 @@ Manual mode (`M` in the visualizer) shifts on request; the auto clutch still wor
   torque being transmitted acts as friction on the driven wheels, always opposing rotation, so
   it costs power when driving and adds to engine braking when coasting. Test: acceleration
   matches Newton's law with η·T·G/R.
-- **ABS** (brake part: `"abs": true`, `abs_target_slip`): one controller per wheel reads that
-  wheel's speed against the road; past the target slip it releases pressure (×0.9 per ms), and
-  once recovered it rebuilds (+4 per s). Below 1.5 m/s it hands over and the wheels stop. The
-  handbrake is mechanical and not ABS-controlled. Tests: shorter stop than locked wheels and no
-  lock (46.6 m → 38.9 m on the reference car); still steerable under full braking (42° of turn
-  in 1.5 s versus 4° locked).
+- **ABS**: see [brakes-and-abs.md](brakes-and-abs.md).
 
 ## 3. Validation (tests/test_main.cpp)
 

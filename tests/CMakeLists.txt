@@ -1,5 +1,5 @@
 add_executable(drivecore_tests test_main.cpp)
-target_link_libraries(drivecore_tests PRIVATE drivecore driveload driveproving)
+target_link_libraries(drivecore_tests PRIVATE drivecore driveload driveproving driveworld)
 target_compile_definitions(drivecore_tests PRIVATE DRIVE_DATA_DIR="${DRIVE_DATA_DIR}")
 if(MSVC)
     target_compile_options(drivecore_tests PRIVATE /W4 /permissive-)

@@ -42,7 +42,13 @@ void Wheel::updateTire(RigidBody& body, double dt) {
 
     // Wheel heading in the body frame: rotate +X about +Y by the steer angle
     // (+steer turns the nose left, toward -Z).
-    const double c = std::cos(state.steerAngle), s = std::sin(state.steerAngle);
+    // Bushing compliance: last step's cornering force (Fy, + = left) steers the wheel
+    // slightly. Fronts give way (steer less into the turn), rears follow the force:
+    // both make the car understeer, as on real cars.
+    const bool frontWheel = suspension.params.mountLocal.x > 0.0;
+    state.complianceSteer = (frontWheel ? -1.0 : 1.0) * suspension.params.complianceSteer * state.Fy;
+    const double steer = state.steerAngle + state.complianceSteer;
+    const double c = std::cos(steer), s = std::sin(steer);
     const Vec3 headingBody{c, 0.0, -s};
 
     // Camber relative to the body: static + gain with compression. "Top out"
@@ -132,7 +138,9 @@ void Wheel::updateTire(RigidBody& body, double dt) {
 
     // --- Forces ---------------------------------------------------------------
     state.Fz = ss.normalLoad;
-    const TireForce f = m_tire.forces(state.slipRatio, tanAlpha, state.Fz, leanLeft);
+    const SurfaceProps& surface = surfaceProps(ss.surface);
+    state.rollingResistance = tp.rollingResistance + surface.extraRollingResistance;
+    const TireForce f = m_tire.forces(state.slipRatio, tanAlpha, state.Fz, leanLeft, surface.grip);
     state.Fx = f.Fx;
     state.Fy = f.Fy;
     state.usage = f.usage;

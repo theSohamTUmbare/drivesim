@@ -27,7 +27,21 @@ struct BrakingResult {
     bool wheelsLocked = false;
 };
 
+// One steady state on the constant-radius circle.
+struct CorneringPoint {
+    double speedKmh, latG;
+    double steerDeg;       // road-wheel steer (average of the fronts)
+    double bodySlipDeg;    // angle between the car's heading and its travel at the CoM
+    double frontSlipDeg;   // tire slip angles (average per axle)
+    double rearSlipDeg;
+};
+
 struct SkidpadResult {
+    std::vector<CorneringPoint> curve; // every speed step held, slowest first
+    // Understeer gradient: extra steer needed per g of cornering beyond the
+    // geometric (Ackermann) angle, fitted below 0.4 g. + = understeer.
+    double understeerDegPerG = 0.0;
+    std::string limitedBy;             // which check ended the run
     double radius = 0.0;    // m
     double maxLatG = 0.0;   // highest steady lateral acceleration held on the circle
     double speedKmh = 0.0;  // at that point

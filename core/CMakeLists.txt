@@ -1,9 +1,12 @@
 add_library(drivecore
     src/RigidBody.cpp
+    src/Ground.cpp
+    src/Heightfield.cpp
     src/Suspension.cpp
     src/Tire.cpp
     src/Wheel.cpp
     src/Drivetrain.cpp
+    src/Brakes.cpp
     src/Vehicle.cpp
     src/Simulation.cpp
 )

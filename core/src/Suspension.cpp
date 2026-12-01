@@ -15,6 +15,7 @@ SuspensionParams defaultFrontSuspension() {
     p.rollCenterHeight = 0.06;
     p.staticCamber = -1.0 * kDeg;
     p.camberGain = -10.0 * kDeg; // per metre of compression
+    p.complianceSteer = 0.25 * kDeg / 1000.0; // ~0.12 deg per kN of axle force
     return p;
 }
 
@@ -24,6 +25,7 @@ SuspensionParams defaultRearSuspension() {
     p.rollCenterHeight = 0.12;
     p.staticCamber = -1.5 * kDeg;
     p.camberGain = -20.0 * kDeg;
+    p.complianceSteer = 0.20 * kDeg / 1000.0; // ~0.10 deg per kN of axle force
     return p;
 }
 
@@ -57,6 +59,7 @@ void Suspension::update(RigidBody& body, const Ground& ground, double dt, const 
     state.tireDeflection = 0.0;
     if (ground.raycast(mount, d, params.restLength + R, hit)) {
         n = hit.normal;
+        state.surface = hit.surface;
         const double height = dot(center - hit.point, n); // wheel centre above the road
         const double defl = R - height;
         if (defl > 0.0) {

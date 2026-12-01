@@ -13,5 +13,7 @@
   "shift_time_s": 0.25,
   "auto_upshift_rpm": 6300,
   "auto_downshift_rpm": 2500,
+  "light_upshift_rpm": 2800,
+  "light_downshift_rpm": 1500,
   "efficiency": 0.95
 }

@@ -81,7 +81,9 @@ public:
     // tanSlipAngle:  + = tire pointed left of its travel direction (force pushes left)
     // Fz:            normal load, N
     // leanLeft:      rad the wheel leans toward its left, relative to the road
-    TireForce forces(double slipRatio, double tanSlipAngle, double Fz, double leanLeft = 0.0) const;
+    // grip:          surface friction multiplier (dry asphalt = 1)
+    TireForce forces(double slipRatio, double tanSlipAngle, double Fz, double leanLeft = 0.0,
+                     double grip = 1.0) const;
 
     // mu multiplier from load sensitivity.
     double loadFactor(double Fz) const;

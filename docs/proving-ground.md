@@ -19,6 +19,7 @@ All procedures together take about 2 s per car.
 | Braking, full pedal | 100 km/h in neutral, full pedal in 0.1 s | distance; without ABS the wheels lock |
 | Braking, threshold | squeezes until a wheel starts to lock, backs off to 90 % of that pressure and holds, creeping up slowly | distance a skilled driver achieves |
 | Skidpad | 40 m radius circle, pure-pursuit steering, speed raised 0.25 m/s at a time, each step held 5 s | highest lateral g held within 1 m of the line without spinning or running out of steering |
+| Moose test (ISO 3888-2) | 40 m run-up, highest gear above 2000 rpm, throttle released at the start of section 1, coasting through; racing line; 9 attempts per speed (3 look-aheads × 3 swerve timings); speed raised 2 km/h from 50 | highest entry speed with no cone hit and no spin; peak g, sideslip, roll |
 | Dyno | engine curve from the part; then full throttle in 4th on the road | peak torque and power at the flywheel; peak power at the tires |
 
 ### Robot driver skills
@@ -67,6 +68,44 @@ speed, which leaves less of their grip budget for cornering. With ABS, the robot
 "threshold" technique (39.1 m) is now slower than simply standing on the pedal (36.1 m), as on
 real modern cars: ABS works each wheel separately, which one foot can't do.
 
+### Round 3: the moose test (ISO 3888-2 obstacle avoidance)
+
+**Track** (ISO 3888-2:2011 Table 1, from the official sample preview):
+
+| Section | Length (m) | Lane width | Lane offset |
+|---|---|---|---|
+| 1 | 12 | 1.1 × car width + 0.25 | — |
+| 2 | 13.5 | open | — |
+| 3 | 11 | car width + 1 | 1 m |
+| 4 | 12.5 | open | — |
+| 5 | 12 | 1.3 × car width + 0.25, at least 3 m | — |
+
+Total 61 m. Section 4 is 1 m shorter than section 2 to force a hard return. The table gives
+lengths, widths and the 1 m offset. **Our reading of the layout**: section 3 lies 1 m beyond
+section 1's left edge, and section 5 shares section 1's right edge. The procedure (entry gear,
+lift-off point, cones as the pass criterion) is the commonly described method, not text read
+from the standard; the preview does not include it. The current edition is 2025; this uses 2011.
+
+**The cones** are checked against all four corners of the car's footprint in sections 1, 3 and 5.
+
+**Results:**
+
+| Car | Passes | First fail | Peak g / sideslip / roll at best |
+|---|---|---|---|
+| Reference sedan | 66 km/h | 68 km/h, cone in section 3 | 1.01 / 2.6° / 3.5° |
+| Sport pack (LSD, stiff front bar) | 64 km/h | 66 km/h, cone in section 3 | 0.98 / 1.4° / 2.8° |
+| Sport pack, open diff | 66 km/h | 68 km/h | 1.02 / 1.8° / 2.9° |
+| Sport pack, standard front bar | 66 km/h | 68 km/h | 1.00 / 1.6° / 3.1° |
+
+**Lessons:**
+- *The first robot driver was the limit, not the car.* It followed lane centres and passed only
+  58 km/h, at 0.72-0.79 g, and the grippier sport pack scored *lower*. The racing line (use the
+  lane width, aim for the near edge of each lane) plus several attempts per speed, as real test
+  drivers get, lifted the result to the car's grip limit (about 1.0 g).
+- *Sport parts aren't automatically better.* In a sudden swerve, the limited-slip diff (it
+  fights the rear wheels' speed difference) and the stiffer front bar (more understeer) each
+  cost this car 2 km/h. Swap either back and it matches the standard car.
+
 ## Validation (tests/test_main.cpp)
 
 | Test | Checks |
@@ -76,11 +115,11 @@ real modern cars: ABS works each wheel separately, which one foot can't do.
 | threshold vs stamp | with good balance, threshold braking stops ≥ 1.5 m shorter and never locks |
 | skidpad | lateral g = v²/R; grippier tires score higher; a road car understeers |
 | dyno | peak power equals the engine part's own curve; wheel power is 80-100 % of it |
+| moose track | lengths, widths, offset and total exactly as ISO 3888-2:2011 Table 1 |
+| moose result | a 50 km/h run is clean; the limit is finite and reached near full grip (> 0.85 g) |
 
 ## Not yet
 
-- **Lane change ("moose test").** It needs the published cone layout, modelled faithfully
-  rather than from memory.
 - Real reference data for specific cars. The "typical" column is approximate class figures
   for orientation only.
 - Electronic brake-force distribution (EBD), traction control, stability control.

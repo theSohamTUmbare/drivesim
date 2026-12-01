@@ -228,6 +228,147 @@ DynoResult runDyno(const VehicleParams& p) {
     return r;
 }
 
+// ---------------------------------------------------------------- moose test
+MooseTrack mooseTrack(double w) {
+    // ISO 3888-2:2011 Table 1. Lateral positions: + = right of the entry line.
+    // Section 3's lane sits 1 m (the lane offset) beyond section 1's left edge;
+    // section 5 shares section 1's right edge. (The offset geometry is read from
+    // the standard's Figure 1 layout as commonly reproduced; the table gives only
+    // lengths, widths and the 1 m offset.)
+    MooseTrack t;
+    double x = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        t.sectionStart[i] = x;
+        x += t.sectionLength[i];
+    }
+    t.total = x;
+    const double b1 = 1.1 * w + 0.25, b3 = w + 1.0, b5 = std::max(3.0, 1.3 * w + 0.25);
+    t.left[0] = -b1 / 2;
+    t.right[0] = b1 / 2;
+    t.right[2] = t.left[0] - 1.0;
+    t.left[2] = t.right[2] - b3;
+    t.right[4] = t.right[0];
+    t.left[4] = t.right[4] - b5;
+    return t;
+}
+
+namespace {
+// How the robot test driver attacks the course: how far ahead it looks
+// (seconds of travel) and how early it completes each swerve.
+struct MooseStyle { double lookTime; double early; };
+
+MooseRun runMooseOnce(const VehicleParams& p, double entryKmh, MooseStyle style) {
+    FlatGround ground;
+    Vehicle car = settledCar(p, ground);
+    const MooseTrack track = mooseTrack(p.bodySize.z);
+    const double v0 = entryKmh / 3.6;
+    // Highest gear keeping the engine above 2000 rpm; the throttle is released
+    // at the start of section 1 and the car coasts through.
+    setCruising(car, v0, false, 2000.0);
+    const double x0 = car.body.position.x + 40.0; // 40 m straight run-up
+
+    // The line a skilled driver takes: use the lane width, not the lane centres.
+    // Enter on the side of lane 1 nearest the dodge, aim for the near edge of
+    // lane 3, then for the near edge of lane 5, so each swerve is as small as
+    // the cones allow. Swerves cross the open sections 2 and 4.
+    const double hw = 0.5 * p.bodySize.z, margin = 0.15;
+    const double z1 = track.left[0] + hw + margin;
+    const double z3 = track.right[2] - hw - margin;
+    const double z5 = track.left[4] + hw + margin;
+    auto smooth = [](double u) { u = std::clamp(u, 0.0, 1.0); return 0.5 - 0.5 * std::cos(u * kPi); };
+    auto lineAt = [&](double x) {
+        const double s2 = track.sectionStart[1], e2 = track.sectionStart[2] - style.early;
+        const double s4 = track.sectionStart[3], e4 = track.sectionStart[4] - style.early;
+        if (x < s2) return z1;
+        if (x < s4) return z1 + (z3 - z1) * smooth((x - s2) / (e2 - s2));
+        return z3 + (z5 - z3) * smooth((x - s4) / (e4 - s4));
+    };
+
+    const double L = p.wheelbase, rearOffset = p.wheelbase - p.cgToFront;
+    const double halfLen = 0.5 * p.bodySize.x, halfWid = 0.5 * p.bodySize.z;
+    const double steerRate = 1.0; // rad/s at the road wheels (~860 deg/s at a 15:1 steering wheel)
+    MooseRun r;
+    for (int i = 0; i < 20000; ++i) {
+        const double courseX = car.body.position.x - x0;
+        if (courseX > track.total + 5.0) {
+            r.passed = true;
+            break;
+        }
+        // Pure pursuit with a speed-dependent look-ahead.
+        const Vec3 rear = car.body.toWorld({-rearOffset, 0, 0});
+        const double ld = std::clamp(style.lookTime * car.forwardSpeed(), 4.0, 14.0);
+        const Vec3 aim{rear.x + ld, 0.0, lineAt(rear.x - x0 + ld)};
+        const Vec3 fwd = flat(car.body.toWorldDir({1, 0, 0}));
+        const Vec3 left = flat(car.body.toWorldDir({0, 0, -1}));
+        Vec3 d = aim - rear;
+        d.y = 0.0;
+        const double alpha = std::atan2(dot(d, left), dot(d, fwd));
+        const double want = std::atan(2.0 * L * std::sin(alpha) / d.length()) / p.maxSteerAngle;
+        const double maxStep = steerRate / p.maxSteerAngle * kDt;
+        car.inputs.steer = std::clamp(car.inputs.steer + std::clamp(want - car.inputs.steer, -maxStep, maxStep), -1.0, 1.0);
+        if (courseX < 0.0) holdSpeed(car, v0);
+        else car.inputs.throttle = car.inputs.brake = 0.0;
+
+        car.step(kDt, ground);
+        if (courseX < 0.0) continue;
+
+        // Cones: every corner of the car's footprint must stay inside the coned lanes.
+        for (int s : {0, 2, 4}) {
+            for (double cx : {-halfLen, halfLen})
+                for (double cz : {-halfWid, halfWid}) {
+                    const Vec3 c = car.body.toWorld({cx, 0, cz});
+                    const double x = c.x - x0;
+                    if (x >= track.sectionStart[s] && x <= track.sectionStart[s] + track.sectionLength[s] &&
+                        (c.z < track.left[s] || c.z > track.right[s])) {
+                        r.failure = "hit a cone in section " + std::to_string(s + 1);
+                        return r;
+                    }
+                }
+        }
+        const Vec3 vel = car.body.linearVelocity;
+        const double sideslip = std::abs(std::atan2(dot(vel, left), std::max(1e-3, dot(vel, fwd)))) * 180.0 / kPi;
+        r.peakSideslipDeg = std::max(r.peakSideslipDeg, sideslip);
+        r.peakLatG = std::max(r.peakLatG, std::abs(car.forwardSpeed() * car.body.angularVelocity.y) / kG);
+        r.peakRollDeg = std::max(r.peakRollDeg, std::abs(car.rollAngle()) * 180.0 / kPi);
+        if (sideslip > 30.0) {
+            r.failure = "spun";
+            return r;
+        }
+    }
+    if (!r.passed && r.failure.empty()) r.failure = "did not finish";
+    return r;
+}
+} // namespace
+
+MooseRun runMooseAt(const VehicleParams& p, double entryKmh) {
+    // Like a real test driver, a few attempts per speed with different timing;
+    // the speed passes if any attempt is clean. This keeps the result about the
+    // car, not about one fixed driving style.
+    MooseRun firstFail;
+    for (double look : {0.35, 0.5, 0.7})
+        for (double early : {0.0, 3.0, 6.0}) {
+            const MooseRun run = runMooseOnce(p, entryKmh, {look, early});
+            if (run.passed) return run;
+            if (firstFail.failure.empty()) firstFail = run;
+        }
+    return firstFail;
+}
+
+MooseResult runMooseTest(const VehicleParams& p) {
+    MooseResult r;
+    for (double kmh = 50.0; kmh <= 130.0; kmh += 2.0) {
+        const MooseRun run = runMooseAt(p, kmh);
+        if (!run.passed) {
+            r.firstFailKmh = kmh;
+            r.failure = run.failure;
+            break;
+        }
+        r.maxPassKmh = kmh;
+        r.atMax = run;
+    }
+    return r;
+}
+
 Report runAll(const VehicleParams& car) {
     Report r;
     r.carName = car.name;
@@ -236,6 +377,7 @@ Report runAll(const VehicleParams& car) {
     r.brakeThreshold = runBraking(car, BrakeStyle::Threshold);
     r.skidpad = runSkidpad(car);
     r.dyno = runDyno(car);
+    r.moose = runMooseTest(car);
     return r;
 }
 

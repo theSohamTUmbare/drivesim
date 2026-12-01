@@ -839,6 +839,30 @@ TEST(proving_dyno_matches_the_engine_part) {
     EXPECT_TRUE(r.peakWheelPowerKw < r.peakPowerKw && r.peakWheelPowerKw > 0.8 * r.peakPowerKw);
 }
 
+// ---------------------------------------------------------------- moose test
+TEST(moose_track_matches_iso_3888_2_table_1) {
+    const proving::MooseTrack t = proving::mooseTrack(1.8); // 1.8 m wide car
+    EXPECT_NEAR(t.total, 61.0, 1e-9);
+    EXPECT_NEAR(t.right[0] - t.left[0], 1.1 * 1.8 + 0.25, 1e-9);   // section 1
+    EXPECT_NEAR(t.right[2] - t.left[2], 1.8 + 1.0, 1e-9);          // section 3
+    EXPECT_NEAR(t.right[4] - t.left[4], 3.0, 1e-9);                // section 5: 1.3*1.8+0.25 = 2.59 -> at least 3
+    EXPECT_NEAR(t.left[0] - t.right[2], 1.0, 1e-9);                // lane offset
+    EXPECT_NEAR(t.sectionLength[3], t.sectionLength[1] - 1.0, 1e-9); // section 4 is 1 m shorter than 2
+}
+
+TEST(moose_test_passes_slowly_and_finds_a_grip_limited_maximum) {
+    const VehicleParams p;
+    const proving::MooseRun slow = proving::runMooseAt(p, 50.0);
+    EXPECT_TRUE(slow.passed);
+    const proving::MooseResult r = proving::runMooseTest(p);
+    EXPECT_TRUE(r.maxPassKmh >= 50.0 && r.firstFailKmh > r.maxPassKmh && r.firstFailKmh < 110.0);
+    // The car, not the robot driver, sets the limit: at its best pass it is
+    // using roughly all of its grip.
+    EXPECT_TRUE(r.atMax.peakLatG > 0.85);
+    std::printf("    (moose: passes %.0f km/h, fails %.0f km/h (%s), %.2f g at best)\n", r.maxPassKmh,
+                r.firstFailKmh, r.failure.c_str(), r.atMax.peakLatG);
+}
+
 // ---------------------------------------------------------------- ABS
 TEST(abs_stops_shorter_without_locking) {
     VehicleParams bare;

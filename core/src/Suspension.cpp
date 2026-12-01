@@ -17,6 +17,7 @@ void Suspension::update(RigidBody& body, const Ground& ground, double /*dt*/) {
         state.compression = 0.0;
         state.compressionRate = 0.0;
         state.force = 0.0;
+        state.normalLoad = 0.0;
         state.wheelCenterWorld = mount + down * params.restLength;
         return;
     }
@@ -33,12 +34,21 @@ void Suspension::update(RigidBody& body, const Ground& ground, double /*dt*/) {
         f += params.bumpStopRate * (state.compression - params.maxCompression);
     f = std::max(f, 0.0); // a spring sitting on the ground can push, never pull
 
-    state.force = f;
     state.contactPoint = hit.point;
     state.contactNormal = hit.normal;
     state.wheelCenterWorld = mount + down * state.length;
 
-    body.applyForceAtPoint(-down * f, mount);
+    // The road can only push along its own normal (friction is the tire's job).
+    // The spring sets how hard it pushes: the normal force whose component along
+    // the suspension axis equals the spring force. The rest is carried by the
+    // suspension links. Pushing along the tilted strut axis instead would invent
+    // a horizontal force whenever the body pitches or rolls (a classic raycast-
+    // vehicle bug: ~5 % phantom braking under acceleration).
+    const double cosTilt = std::max(dot(hit.normal, -down), 0.2);
+    state.force = f;
+    state.normalLoad = f / cosTilt;
+
+    body.applyForceAtPoint(hit.normal * state.normalLoad, hit.point);
 }
 
 } // namespace drive

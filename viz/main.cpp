@@ -1,15 +1,18 @@
 // Debug visualizer for the drivecore physics. Intentionally plain: its job is
-// to show what the physics is doing (forces, travel, loads), not to look pretty.
+// to show what the physics is doing (loads, slip, grip use), not to look pretty.
 //
 // Controls:
-//   R        drop the car again from 1.5 m
-//   1..4     kick a corner upward (FL, FR, RL, RR)
-//   T        toggle 10x slow motion
-//   P        pause / resume
-//   RMB drag orbit camera, wheel = zoom
+//   W / Up     throttle          S / Down   brake
+//   A / D      steer             Space      handbrake
+//   Q          toggle reverse    R          reset car
+//   1..4       kick a corner     T          10x slow motion
+//   P          pause             C          chase / orbit camera
+//   RMB drag   orbit, wheel = zoom
 //
-// Automation: drive_viz --frames N --screenshot out.png  (renders N frames, saves, exits)
+// Automation: drive_viz --demo --frames N --screenshot out.png
+//   (--demo drives a scripted launch + turn; renders N frames, saves, exits)
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -44,44 +47,93 @@ void pushBodyTransform(const RigidBody& b) {
 
 constexpr const char* kWheelNames[4] = {"FL", "FR", "RL", "RR"};
 const Color kWheelColors[4] = {{230, 80, 80, 255}, {80, 170, 255, 255}, {250, 190, 60, 255}, {120, 220, 120, 255}};
+const Color kPanel{20, 22, 28, 225};
+
+double approach(double cur, double target, double rateUp, double rateDown, double dt) {
+    const double rate = (std::abs(target) > std::abs(cur) && target * cur >= 0.0) ? rateUp : rateDown;
+    const double d = target - cur;
+    const double step = rate * dt;
+    return std::abs(d) <= step ? target : cur + std::copysign(step, d);
+}
 
 struct Telemetry {
     static constexpr size_t kSamples = 600;
     std::array<std::deque<float>, 4> compression;
     void push(const Vehicle& car) {
         for (int i = 0; i < 4; ++i) {
-            compression[i].push_back(static_cast<float>(car.wheels[i].state.compression));
+            compression[i].push_back(static_cast<float>(car.wheels[i].suspension.state.compression));
             if (compression[i].size() > kSamples) compression[i].pop_front();
         }
     }
 };
 
 void drawChart(const Telemetry& t, int x, int y, int w, int h, float maxVal) {
-    DrawRectangle(x, y, w, h, {20, 22, 28, 220});
+    DrawRectangle(x, y, w, h, kPanel);
     DrawRectangleLines(x, y, w, h, {90, 95, 110, 255});
     DrawText("suspension compression (m)", x + 6, y + 4, 10, LIGHTGRAY);
     DrawText(TextFormat("%.2f", maxVal), x + w - 30, y + 4, 10, GRAY);
-    DrawText("0", x + w - 12, y + h - 14, 10, GRAY);
     for (int wi = 0; wi < 4; ++wi) {
         const auto& s = t.compression[wi];
         for (size_t i = 1; i < s.size(); ++i) {
-            const float x0 = x + (float)(i - 1) / Telemetry::kSamples * w;
-            const float x1 = x + (float)i / Telemetry::kSamples * w;
-            const float y0 = y + h - (s[i - 1] / maxVal) * (h - 16);
-            const float y1 = y + h - (s[i] / maxVal) * (h - 16);
+            const float x0 = (float)x + (float)(i - 1) / Telemetry::kSamples * (float)w;
+            const float x1 = (float)x + (float)i / Telemetry::kSamples * (float)w;
+            const float y0 = (float)(y + h) - (s[i - 1] / maxVal) * (float)(h - 16);
+            const float y1 = (float)(y + h) - (s[i] / maxVal) * (float)(h - 16);
             DrawLineV({x0, y0}, {x1, y1}, kWheelColors[wi]);
         }
     }
+}
+
+// One friction circle per tire, laid out like the car seen from above (nose up).
+// Dot = (lateral, longitudinal) force / available grip. Edge = the tire's limit.
+void drawFrictionCircles(const Vehicle& car, int x, int y) {
+    const int w = 230, h = 250;
+    DrawRectangle(x, y, w, h, kPanel);
+    DrawText("tire grip use (friction circles)", x + 8, y + 6, 10, LIGHTGRAY);
+    const float r = 42.f;
+    const Vector2 centers[4] = {{(float)x + 60, (float)y + 75}, {(float)x + 170, (float)y + 75},
+                                {(float)x + 60, (float)y + 190}, {(float)x + 170, (float)y + 190}};
+    for (int i = 0; i < 4; ++i) {
+        const auto& s = car.wheels[i].state;
+        const auto& tp = car.wheels[i].tire().params();
+        const Vector2 c = centers[i];
+        DrawCircleLinesV(c, r, {110, 115, 130, 255});
+        DrawCircleLinesV(c, r * 0.5f, {60, 64, 76, 255});
+        DrawLineV({c.x - r, c.y}, {c.x + r, c.y}, {60, 64, 76, 255});
+        DrawLineV({c.x, c.y - r}, {c.x, c.y + r}, {60, 64, 76, 255});
+        float px = 0.f, py = 0.f;
+        if (s.Fz > 1.0) {
+            const double grip = s.Fz * car.wheels[i].tire().loadFactor(s.Fz);
+            px = (float)(-s.Fy / (tp.muLat * grip));  // + Fy is left -> draw left
+            py = (float)(-s.Fx / (tp.muLong * grip)); // + Fx forward -> draw up
+        }
+        const bool sliding = s.usage > 0.97;
+        DrawLineV(c, {c.x + px * r, c.y + py * r}, kWheelColors[i]);
+        DrawCircleV({c.x + px * r, c.y + py * r}, 5.f, sliding ? RED : kWheelColors[i]);
+        DrawText(kWheelNames[i], (int)(c.x - r), (int)(c.y - r - 2), 10, kWheelColors[i]);
+        DrawText(TextFormat("%3.0f%%", s.usage * 100.0), (int)(c.x + r - 26), (int)(c.y + r - 4), 10,
+                 sliding ? RED : GRAY);
+        if (s.locked && std::abs(s.vLong) > 0.3) DrawText("LOCK", (int)c.x - 12, (int)(c.y + r + 2), 10, RED);
+        else if (s.slipRatio > tp.peakSlipRatio * 1.5) DrawText("SPIN", (int)c.x - 12, (int)(c.y + r + 2), 10, ORANGE);
+    }
+}
+
+void drawBar(int x, int y, int w, const char* label, double v, Color col) {
+    DrawText(label, x, y, 10, LIGHTGRAY);
+    DrawRectangle(x + 52, y + 1, w, 8, {45, 48, 58, 255});
+    DrawRectangle(x + 52, y + 1, (int)(w * std::clamp(v, 0.0, 1.0)), 8, col);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
     int autoFrames = 0;
+    bool demo = false;
     std::string screenshot;
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) autoFrames = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
+        else if (!std::strcmp(argv[i], "--demo")) demo = true;
     }
 
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
@@ -90,28 +142,55 @@ int main(int argc, char** argv) {
 
     FlatGround ground;
     Vehicle car;
-    const Vec3 dropPos{0, 1.5, 0};
+    const Vec3 dropPos{0, car.touchdownHeight() + 0.15, 0};
     car.reset(dropPos);
 
     Simulation sim(1000.0, [&](double dt) { car.step(dt, ground); });
     Telemetry telemetry;
 
-    float camYaw = 0.8f, camPitch = 0.35f, camDist = 9.0f;
+    bool chaseCam = true;
+    float camYaw = 0.8f, camPitch = 0.30f, camDist = 9.0f;
+    float chaseYaw = 0.f;
     Camera3D cam{};
     cam.up = {0, 1, 0};
-    cam.fovy = 50.0f;
+    cam.fovy = 55.0f;
     cam.projection = CAMERA_PERSPECTIVE;
 
+    double throttle = 0, brake = 0, steer = 0, hand = 0;
     int frame = 0;
     int lastSteps = 0;
     while (!WindowShouldClose()) {
-        // ---- input
+        const double frameDt = autoFrames > 0 ? 1.0 / 60.0 : std::fmin(GetFrameTime(), 0.25f);
+        const double t = frame / 60.0;
+
+        // ---- input (keyboard is digital, so ramp it like a foot / hands would)
+        double tThrottle = (IsKeyDown(KEY_W) || IsKeyDown(KEY_UP)) ? 1.0 : 0.0;
+        double tBrake = (IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN)) ? 1.0 : 0.0;
+        double tSteer = ((IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) ? 1.0 : 0.0) -
+                        ((IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) ? 1.0 : 0.0);
+        double tHand = IsKeyDown(KEY_SPACE) ? 1.0 : 0.0;
+        if (demo) { // scripted: launch, then a long left-hander
+            tThrottle = t < 4.0 ? 1.0 : 0.45;
+            tSteer = t < 4.0 ? 0.0 : 0.35;
+            tBrake = tHand = 0.0;
+        }
+        // Keyboard assist only (not physics): less steering lock at speed.
+        const double speed = car.forwardSpeed();
+        const double steerLimit = 1.0 / (1.0 + std::abs(speed) / 20.0);
+        throttle = approach(throttle, tThrottle, 3.0, 6.0, frameDt);
+        brake = approach(brake, tBrake, 3.0, 6.0, frameDt);
+        hand = approach(hand, tHand, 8.0, 8.0, frameDt);
+        steer = approach(steer, tSteer * steerLimit, 1.8, 3.0, frameDt);
+        car.inputs = {throttle, brake, hand, steer, car.inputs.reverse};
+
+        if (IsKeyPressed(KEY_Q)) car.inputs.reverse = !car.inputs.reverse;
         if (IsKeyPressed(KEY_R)) car.reset(dropPos);
         if (IsKeyPressed(KEY_P)) sim.paused = !sim.paused;
         if (IsKeyPressed(KEY_T)) sim.timeScale = (sim.timeScale < 1.0) ? 1.0 : 0.1;
+        if (IsKeyPressed(KEY_C)) chaseCam = !chaseCam;
         for (int i = 0; i < 4; ++i) {
             if (IsKeyPressed(KEY_ONE + i)) {
-                const Vec3 p = car.body.toWorld(car.wheels[i].params.mountLocal);
+                const Vec3 p = car.body.toWorld(car.wheels[i].suspension.params.mountLocal);
                 car.body.applyImpulseAtPoint({0, 1500.0, 0}, p);
             }
         }
@@ -119,78 +198,106 @@ int main(int argc, char** argv) {
             const Vector2 d = GetMouseDelta();
             camYaw -= d.x * 0.005f;
             camPitch = std::fmin(1.4f, std::fmax(0.05f, camPitch + d.y * 0.005f));
+            chaseCam = false;
         }
         camDist = std::fmin(40.f, std::fmax(3.f, camDist - GetMouseWheelMove() * 0.8f));
 
         // ---- physics (fixed 1 kHz, independent of frame rate)
-        const double frameDt = autoFrames > 0 ? 1.0 / 60.0 : std::fmin(GetFrameTime(), 0.25f);
         lastSteps = sim.advance(frameDt);
         telemetry.push(car);
 
-        // ---- camera follows the CoM
+        // ---- camera
         const Vector3 target = toRl(car.body.position);
-        cam.target = target;
-        cam.position = {target.x + camDist * std::cos(camPitch) * std::cos(camYaw),
+        const Vec3 fwd = car.body.toWorldDir({1, 0, 0});
+        const float carYaw = (float)std::atan2(fwd.z, fwd.x);
+        float d = carYaw + PI - chaseYaw;
+        while (d > PI) d -= 2 * PI;
+        while (d < -PI) d += 2 * PI;
+        chaseYaw += d * std::fmin(1.f, (float)frameDt * 4.f);
+        const float yaw = chaseCam ? chaseYaw : camYaw;
+        cam.target = {target.x, target.y + 0.4f, target.z};
+        cam.position = {target.x + camDist * std::cos(camPitch) * std::cos(yaw),
                         target.y + camDist * std::sin(camPitch),
-                        target.z + camDist * std::cos(camPitch) * std::sin(camYaw)};
+                        target.z + camDist * std::cos(camPitch) * std::sin(yaw)};
 
-        // ---- draw
+        // ---- draw world
         BeginDrawing();
         ClearBackground({34, 38, 46, 255});
         BeginMode3D(cam);
-        DrawPlane({0, 0, 0}, {200, 200}, {58, 62, 70, 255});
-        DrawGrid(100, 1.0f);
+        DrawPlane({target.x, 0, target.z}, {2000, 2000}, {58, 62, 70, 255});
+        rlPushMatrix(); // grid snapped to whole metres so it stays fixed to the world
+        rlTranslatef(std::floor(target.x / 10.f) * 10.f, 0.002f, std::floor(target.z / 10.f) * 10.f);
+        DrawGrid(160, 1.0f);
+        rlPopMatrix();
+        for (int i = -20; i <= 20; ++i) // distance markers every 25 m along X
+            DrawCube({i * 25.f, 0.4f, -6.f}, 0.2f, 0.8f, 0.2f, {255, 150, 60, 255});
 
         const auto& P = car.params();
         pushBodyTransform(car.body);
-        // Visual shell only: sits above the suspension mounts so the wheels stay visible.
-        // (Inertia still comes from VehicleParams::bodySize.)
+        // Visual shell only (physics uses VehicleParams): ~0.3 m ground clearance,
+        // narrower than the track so the wheels stay visible.
         const Vector3 size = toRl(P.bodySize);
-        const float shellBottom = (float)P.mountHeight + 0.05f;
-        const float shellH = size.y * 0.75f;
+        const float shellBottom = -0.20f;
+        const float shellH = 0.95f;
+        const float shellW = (float)P.trackFront - 0.26f;
         const Vector3 shellC{0, shellBottom + shellH * 0.5f, 0};
-        DrawCube(shellC, size.x, shellH, size.z, {170, 180, 195, 200});
-        DrawCubeWires(shellC, size.x, shellH, size.z, {40, 44, 52, 255});
-        DrawCube({size.x * 0.5f, shellC.y, 0}, 0.08f, 0.25f, size.z * 0.8f, {255, 210, 90, 255}); // nose = +X
+        DrawCube(shellC, size.x, shellH, shellW, {170, 180, 195, 200});
+        DrawCubeWires(shellC, size.x, shellH, shellW, {40, 44, 52, 255});
+        DrawCube({size.x * 0.5f, shellC.y, 0}, 0.08f, 0.25f, shellW * 0.8f, {255, 210, 90, 255}); // nose = +X
         DrawSphere({0, 0, 0}, 0.06f, RED); // centre of mass
         rlPopMatrix();
 
-        const Vec3 axle = car.body.toWorldDir({0, 0, 1});
+        const Vec3 up = car.body.toWorldDir({0, 1, 0});
         for (int i = 0; i < 4; ++i) {
             const auto& w = car.wheels[i];
-            const Vec3 c = w.state.wheelCenterWorld;
-            const double halfW = 0.11;
-            DrawCylinderEx(toRl(c - axle * halfW), toRl(c + axle * halfW), (float)w.params.wheelRadius,
-                           (float)w.params.wheelRadius, 20, {30, 30, 34, 255});
-            DrawLine3D(toRl(w.state.mountWorld), toRl(c), kWheelColors[i]);
-            if (w.state.contact) {
-                // Load arrow: 1 m per 5 kN
-                const Vec3 a = w.state.contactPoint;
-                DrawLine3D(toRl(a), toRl(a + Vec3{0, w.state.force / 5000.0, 0}), kWheelColors[i]);
+            const auto& ss = w.suspension.state;
+            const Vec3 c = ss.wheelCenterWorld;
+            const Vec3 heading = car.body.toWorldDir({std::cos(w.state.steerAngle), 0, -std::sin(w.state.steerAngle)});
+            const Vec3 axle = cross(heading, up);
+            const double halfW = 0.11, R = w.radius();
+            Color tireCol{30, 30, 34, 255};
+            if (w.state.locked && std::abs(w.state.vLong) > 0.3) tireCol = {150, 30, 30, 255};
+            DrawCylinderEx(toRl(c - axle * halfW), toRl(c + axle * halfW), (float)R, (float)R, 24, tireCol);
+            // spin marker on the outer face
+            const double th = w.state.spinAngle;
+            const Vec3 face = c + axle * ((i % 2 == 0 ? -1.0 : 1.0) * (halfW + 0.01));
+            DrawLine3D(toRl(face), toRl(face + (heading * std::sin(th) + up * std::cos(th)) * (R * 0.9)), RAYWHITE);
+            DrawLine3D(toRl(ss.mountWorld), toRl(c), kWheelColors[i]);
+            if (ss.contact) {
+                // Tire force arrow at the patch: 1 m per 5 kN
+                const Vec3 f = w.headingWorld * w.state.Fx - w.rightWorld * w.state.Fy;
+                const Vec3 a = ss.contactPoint + Vec3{0, 0.02, 0};
+                DrawLine3D(toRl(a), toRl(a + f / 5000.0), kWheelColors[i]);
+                DrawSphere(toRl(a + f / 5000.0), 0.04f, kWheelColors[i]);
             }
         }
         EndMode3D();
 
         // ---- HUD
-        DrawRectangle(10, 10, 330, 168, {20, 22, 28, 220});
-        DrawText(TextFormat("physics %.0f Hz  |  %d steps/frame  |  t = %.2f s", sim.hz(), lastSteps, sim.simTime()),
-                 20, 18, 10, RAYWHITE);
-        DrawText(TextFormat("CoM height %.3f m   |v| %.3f m/s", car.body.position.y, car.body.linearVelocity.length()),
-                 20, 36, 10, LIGHTGRAY);
-        double total = 0;
+        const int sw = GetScreenWidth();
+        DrawRectangle(10, 10, 420, 200, kPanel);
+        DrawText(TextFormat("%5.0f km/h", std::abs(speed) * 3.6), 20, 16, 30, RAYWHITE);
+        DrawText(car.inputs.reverse ? "R" : "D", 190, 16, 30, car.inputs.reverse ? ORANGE : GREEN);
+        DrawText(TextFormat("physics %.0f Hz | %d steps/frame | t %.1f s", sim.hz(), lastSteps, sim.simTime()), 230, 18,
+                 10, GRAY);
+        DrawText(TextFormat("%s%s", sim.timeScale < 1.0 ? "[SLOW-MO 0.1x] " : "", sim.paused ? "[PAUSED]" : ""), 230, 32,
+                 10, YELLOW);
+        drawBar(20, 52, 120, "throttle", throttle, GREEN);
+        drawBar(20, 64, 120, "brake", brake, RED);
+        drawBar(220, 52, 120, "handbrake", hand, ORANGE);
+        DrawText(TextFormat("steer %+5.1f deg", car.wheels[FL].state.steerAngle * 180.0 / PI), 220, 64, 10, LIGHTGRAY);
+        DrawText("     load N   slip%   angle   Fx N    Fy N", 20, 84, 10, GRAY);
         for (int i = 0; i < 4; ++i) {
             const auto& s = car.wheels[i].state;
-            total += s.force;
-            DrawText(TextFormat("%s  load %6.0f N   travel %5.1f mm  %s", kWheelNames[i], s.force,
-                                s.compression * 1000.0, s.contact ? "" : "(air)"),
-                     20, 56 + i * 16, 10, kWheelColors[i]);
+            DrawText(TextFormat("%s  %6.0f  %6.1f  %5.1f  %6.0f  %6.0f", kWheelNames[i], s.Fz, s.slipRatio * 100.0,
+                                s.slipAngle * 180.0 / PI, s.Fx, s.Fy),
+                     20, 100 + i * 16, 10, kWheelColors[i]);
         }
-        DrawText(TextFormat("total %.0f N  (weight %.0f N)", total, car.body.mass() * 9.81), 20, 124, 10, LIGHTGRAY);
-        DrawText(TextFormat("%s%s", sim.timeScale < 1.0 ? "[SLOW-MO 0.1x] " : "", sim.paused ? "[PAUSED]" : ""),
-                 20, 142, 10, YELLOW);
-        DrawText("R drop  1-4 kick corner  T slow-mo  P pause  RMB orbit", 20, 158, 10, GRAY);
+        DrawText("W/S throttle-brake  A/D steer  SPACE handbrake  Q reverse", 20, 172, 10, GRAY);
+        DrawText("R reset  1-4 kick  T slow-mo  P pause  C camera  RMB orbit", 20, 188, 10, GRAY);
 
-        drawChart(telemetry, GetScreenWidth() - 420, 10, 410, 150, 0.25f);
+        drawChart(telemetry, sw - 420, 10, 410, 120, 0.25f);
+        drawFrictionCircles(car, sw - 240, 140);
         EndDrawing();
 
         ++frame;

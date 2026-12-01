@@ -1,0 +1,66 @@
+#pragma once
+#include "Ground.h"
+#include "RigidBody.h"
+#include "Suspension.h"
+#include "Tire.h"
+
+namespace drive {
+
+struct WheelParams {
+    double spinInertia = 1.1; // kg·m², wheel + tire + brake disc + hub
+    TireParams tire{};
+};
+
+struct WheelState {
+    // Spin
+    double omega = 0.0;      // rad/s, + = rolling forward
+    double spinAngle = 0.0;  // rad, for drawing
+    // Inputs for this step (set by the vehicle)
+    double steerAngle = 0.0;  // rad, + = left
+    double driveTorque = 0.0; // N·m from the drivetrain
+    double brakeTorque = 0.0; // N·m capacity (always opposes spin)
+    // Contact patch kinematics, tire frame
+    double vLong = 0.0; // m/s along wheel heading
+    double vLat = 0.0;  // m/s to the right of the heading
+    // Contact patch deflection (the "bent rubber"), metres
+    double deflLong = 0.0;
+    double deflLat = 0.0;
+    // Outputs
+    double slipRatio = 0.0; // + = driving
+    double slipAngle = 0.0; // rad, + = force pushes left
+    double Fz = 0.0;        // N normal load
+    double Fx = 0.0;        // N, + = forward
+    double Fy = 0.0;        // N, + = left
+    double usage = 0.0;     // friction ellipse use 0..1
+    bool locked = false;    // brakes holding the wheel still
+};
+
+// One corner: suspension (vertical) + tire (horizontal) + wheel spin.
+class Wheel {
+public:
+    Wheel() = default;
+    Wheel(const SuspensionParams& sp, const WheelParams& wp);
+
+    // Suspension first (gives the load), then tire forces, then spin integration.
+    void step(RigidBody& body, const Ground& ground, double dt);
+    void reset();
+
+    double radius() const { return suspension.params.wheelRadius; }
+    const TireModel& tire() const { return m_tire; }
+
+    // World-space wheel heading / right / axle, valid after step().
+    Vec3 headingWorld;
+    Vec3 rightWorld;
+
+    Suspension suspension;
+    WheelParams params;
+    WheelState state;
+
+private:
+    void updateTire(RigidBody& body, double dt);
+    void integrateSpin(double dt);
+
+    TireModel m_tire;
+};
+
+} // namespace drive

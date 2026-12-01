@@ -20,7 +20,8 @@ struct SuspensionState {
     double length = 0.0;          // current spring length (m)
     double compression = 0.0;     // rest - length (m)
     double compressionRate = 0.0; // m/s, + = compressing
-    double force = 0.0;           // N along suspension axis (= wheel load on flat ground)
+    double force = 0.0;           // N spring + damper force along the suspension axis
+    double normalLoad = 0.0;      // N the road pushes back along its normal (tire Fz)
     Vec3 mountWorld;
     Vec3 wheelCenterWorld;
     Vec3 contactPoint;

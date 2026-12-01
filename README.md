@@ -14,11 +14,13 @@ core/            the physics library (no rendering, no engine code)
     RigidBody.h  6-DOF rigid body, symplectic Euler + gyroscopic term
     Ground.h     raycast ground interface (flat plane today, terrain later)
     Suspension.h raycast spring / damper / bump-stop corner
-    Vehicle.h    body + 4 corners
+    Tire.h       Pacejka Magic Formula, combined slip, load sensitivity
+    Wheel.h      wheel spin, contact-patch deflection (relaxation length)
+    Vehicle.h    body + 4 wheels, Ackermann steering, brakes, placeholder engine, drag
     Simulation.h fixed-timestep driver (1 kHz), decoupled from frame rate
-tests/           physics validation (free fall, momentum/energy conservation,
-                 static sag = Hooke's law, heave frequency = sqrt(4k/m)/2π, ...)
-viz/             raylib debug visualizer (loads, travel, live telemetry chart)
+tests/           physics validation: 19 tests against analytic results
+viz/             raylib debug visualizer: drivable, friction circles, telemetry
+docs/            model write-ups (start with docs/tire-model.md)
 ```
 
 ## Conventions
@@ -44,22 +46,29 @@ C:\dev\drivesim-build\viz\Release\drive_viz.exe
 
 | Key | Action |
 |---|---|
-| R | drop the car again from 1.5 m |
+| W / ↑ | throttle |
+| S / ↓ | brake (no ABS: full brake locks the wheels) |
+| A / D | steer |
+| Space | handbrake |
+| Q | toggle reverse |
+| R | reset the car |
 | 1–4 | kick a corner upward (FL, FR, RL, RR) |
 | T | toggle 10× slow motion |
 | P | pause |
+| C | chase / orbit camera |
 | Right mouse drag / wheel | orbit / zoom |
 
-No tires yet, so the car only bounces in place: that's the point of this stage.
+The friction circles (right side) show each tire's grip use; the dot turns red
+when that tire is sliding.
 
 ## Roadmap
 
 1. ~~Rigid body + integrator~~ ✅
 2. ~~Raycast suspension (spring, bump/rebound damping, bump stop)~~ ✅
-3. Wheel bodies: unsprung mass, wheel spin inertia, anti-roll bars
-4. Tire model: slip ratio / slip angle → brush model → Pacejka MF with combined slip, relaxation length
-5. Drivetrain: torque map → clutch → gearbox → differential (open / LSD) → wheels
-6. Aero, brakes, steering geometry (Ackermann, caster, camber)
+3. ~~Tire model: Pacejka MF, combined slip, load sensitivity, relaxation length~~ ✅
+4. ~~Wheel spin dynamics, Ackermann steering, brakes, rolling resistance, drag~~ ✅
+5. Drivetrain: torque curve → clutch → gearbox → differential (open / LSD) → wheels
+6. Unsprung mass + tire vertical stiffness, anti-roll bars, roll centres, camber, aligning torque
 7. Validation suite against real data (0–100, braking distance, skidpad g)
 8. Heightfield terrain + road surfaces with per-surface grip
 9. R&D: soft-body node-beam chassis

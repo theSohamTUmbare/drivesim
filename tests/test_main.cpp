@@ -331,6 +331,7 @@ static VehicleParams flatTorqueCar(double torque, double motoring, double totalR
     p.drivetrain.engine.redlineRpm = 20000;
     p.drivetrain.gearbox.ratios = {1.0};
     p.drivetrain.differential.finalDrive = totalRatio;
+    p.drivetrain.gearbox.efficiency = p.drivetrain.differential.efficiency = 1.0; // lossless unless a test says so
     return p;
 }
 
@@ -399,6 +400,28 @@ TEST(acceleration_matches_newtons_law_through_the_gears) {
     EXPECT_TRUE(d.state.clutchLocked);
     const double carrier = 0.5 * (car.wheels[RL].state.omega + car.wheels[RR].state.omega);
     EXPECT_NEAR(d.state.engineOmega / (G * carrier), 1.0, 1e-3);
+}
+
+TEST(drivetrain_losses_take_their_share_of_the_torque) {
+    const double T = 150.0, G = 3.0;
+    VehicleParams p = flatTorqueCar(T, 0.0, G);
+    p.drivetrain.gearbox.efficiency = 0.95;
+    p.drivetrain.differential.efficiency = 0.95;
+    const double eta = 0.95 * 0.95;
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 3.0);
+    cruiseInGear(car, 15.0, 1);
+    car.inputs.throttle = 1.0;
+    for (int i = 0; i < 1000; ++i) car.step(kDt, ground);
+    const double v0 = car.forwardSpeed();
+    for (int i = 0; i < 2000; ++i) car.step(kDt, ground);
+    const double v1 = car.forwardSpeed();
+    // a = (eta*T*G/R - Crr*m*g) / (m + 4*Iw/R^2 + Ie*G^2/R^2)
+    const double R = car.wheels[0].radius();
+    const double expected =
+        (eta * T * G / R - p.wheelFront.tire.rollingResistance * p.mass * kG) / effectiveMass(p, R, G);
+    EXPECT_NEAR((v1 - v0) / 2.0, expected, expected * 0.02);
 }
 
 TEST(engine_braking_matches_motoring_torque) {
@@ -756,9 +779,18 @@ TEST(steering_goes_light_at_the_limit) {
 }
 
 // ---------------------------------------------------------------- proving ground
-TEST(proving_acceleration_agrees_with_the_physics_test) {
+TEST(proving_acceleration_agrees_with_a_direct_run) {
     const proving::AccelerationResult r = proving::runAcceleration(VehicleParams{});
-    EXPECT_NEAR(r.t0to100, 8.49, 0.1); // same car, same physics as automatic_gearbox_drives_through_the_gears
+    Vehicle car; // the same launch, driven directly
+    FlatGround ground;
+    settle(car, ground, 2.0);
+    car.inputs.throttle = 1.0;
+    int steps = 0;
+    while (car.forwardSpeed() < 100.0 / 3.6 && steps < 30000) {
+        car.step(kDt, ground);
+        ++steps;
+    }
+    EXPECT_NEAR(r.t0to100, steps * kDt, 0.01);
     EXPECT_TRUE(r.quarterMile > r.t0to100 && r.trapSpeed > 100.0);
     EXPECT_TRUE(r.t80to120 > 0.0);
 }
@@ -805,6 +837,44 @@ TEST(proving_dyno_matches_the_engine_part) {
     EXPECT_NEAR(r.peakTorqueNm, 200.0, 1e-9);
     // At the tires, part of the power goes into spinning up the engine and wheels.
     EXPECT_TRUE(r.peakWheelPowerKw < r.peakPowerKw && r.peakWheelPowerKw > 0.8 * r.peakPowerKw);
+}
+
+// ---------------------------------------------------------------- ABS
+TEST(abs_stops_shorter_without_locking) {
+    VehicleParams bare;
+    VehicleParams withAbs;
+    withAbs.abs = true;
+    const auto locked = proving::runBraking(bare, proving::BrakeStyle::Stamp);
+    const auto abs = proving::runBraking(withAbs, proving::BrakeStyle::Stamp);
+    EXPECT_TRUE(locked.wheelsLocked);
+    EXPECT_TRUE(!abs.wheelsLocked);
+    EXPECT_TRUE(abs.distance < locked.distance - 2.0);
+    std::printf("    (100-0 km/h full pedal: locked %.1f m, ABS %.1f m)\n", locked.distance, abs.distance);
+}
+
+// Full brakes at 80 km/h while steering left: how far does the car turn in 1.5 s?
+static double headingChangeWhileBraking(bool abs) {
+    VehicleParams p = noAero();
+    p.abs = abs;
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 2.0);
+    launchAt(car, 80.0 / 3.6);
+    for (int i = 0; i < 200; ++i) car.step(kDt, ground);
+    const Vec3 before = car.body.toWorldDir({1, 0, 0});
+    car.inputs.brake = 1.0;
+    car.inputs.steer = 0.3;
+    for (int i = 0; i < 1500; ++i) car.step(kDt, ground);
+    const Vec3 after = car.body.toWorldDir({1, 0, 0});
+    return std::acos(std::clamp(dot(before, after), -1.0, 1.0)) * 180.0 / kPi;
+}
+
+TEST(abs_keeps_the_car_steerable_under_full_braking) {
+    const double locked = headingChangeWhileBraking(false), abs = headingChangeWhileBraking(true);
+    // Locked fronts can't steer: the car ploughs on (only the yaw it already had).
+    // With ABS the fronts keep rolling, so they still steer.
+    EXPECT_TRUE(abs > 5.0 * locked && abs > 15.0);
+    std::printf("    (turned while braking: locked %.1f deg, ABS %.1f deg)\n", locked, abs);
 }
 
 // ----------------------------------------------------------------

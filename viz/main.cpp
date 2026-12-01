@@ -317,6 +317,7 @@ int main(int argc, char** argv) {
                  20, 70, 10, LIGHTGRAY);
         drawBar(20, 88, 120, "throttle", throttle, GREEN);
         drawBar(20, 100, 120, "brake", brake, RED);
+        if (car.params().abs) DrawText("ABS", 178, 100, 10, car.absActive ? ORANGE : DARKGRAY);
         drawBar(220, 88, 120, "handbrake", hand, ORANGE);
         DrawText(TextFormat("steer %+5.1f deg", car.wheels[FL].state.steerAngle * 180.0 / PI), 220, 100, 10, LIGHTGRAY);
         DrawText("     load N slip%  angle camber  Fx N   Fy N  drive Nm", 20, 120, 10, GRAY);

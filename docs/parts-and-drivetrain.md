@@ -100,6 +100,19 @@ Keyboard players have no clutch pedal, so two aids operate the real parts:
 
 Manual mode (`M` in the visualizer) shifts on request; the auto clutch still works the pedal.
 
+## Friction losses and ABS
+
+- **Losses:** `efficiency` on the gearbox (0.95) and differential (0.95). The lost share of the
+  torque being transmitted acts as friction on the driven wheels, always opposing rotation, so
+  it costs power when driving and adds to engine braking when coasting. Test: acceleration
+  matches Newton's law with η·T·G/R.
+- **ABS** (brake part: `"abs": true`, `abs_target_slip`): one controller per wheel reads that
+  wheel's speed against the road; past the target slip it releases pressure (×0.9 per ms), and
+  once recovered it rebuilds (+4 per s). Below 1.5 m/s it hands over and the wheels stop. The
+  handbrake is mechanical and not ABS-controlled. Tests: shorter stop than locked wheels and no
+  lock (46.6 m → 38.9 m on the reference car); still steerable under full braking (42° of turn
+  in 1.5 s versus 4° locked).
+
 ## 3. Validation (tests/test_main.cpp)
 
 | Test | Checks against |
@@ -119,7 +132,7 @@ numbers suggest. In 1st gear, the sedan's spinning engine adds the equivalent of
 
 ## Known simplifications (next steps)
 
-- No gearbox or driveshaft inertia or losses (efficiency = 100 %).
+- No gearbox or driveshaft inertia. (Friction losses: see below.)
 - No torque converter (automatic means an automated manual with an auto clutch).
 - FWD / RWD only; AWD needs a centre differential (one more solver rule).
 - The engine can't stall yet (the auto clutch prevents it); no fuel consumption yet.

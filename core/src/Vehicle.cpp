@@ -44,6 +44,8 @@ void Vehicle::reset(const Vec3& position, const Quat& orientation) {
     for (auto& w : wheels) w.reset();
     drivetrain.reset();
     inputs = {};
+    absPressure = {1.0, 1.0, 1.0, 1.0};
+    absActive = false;
 }
 
 double Vehicle::touchdownHeight() const {
@@ -99,18 +101,38 @@ void Vehicle::applySteering() {
     wheels[RR].state.steerAngle = 0.0;
 }
 
-void Vehicle::applyBrakes() {
+void Vehicle::applyBrakes(double dt) {
     const auto& p = m_params;
     const double brake = std::clamp(inputs.brake, 0.0, 1.0);
     const double hand = std::clamp(inputs.handbrake, 0.0, 1.0);
-    wheels[FL].state.brakeTorque = wheels[FR].state.brakeTorque = brake * p.brakeTorqueFront;
-    wheels[RL].state.brakeTorque = wheels[RR].state.brakeTorque =
-        brake * p.brakeTorqueRear + hand * p.handbrakeTorque;
+
+    // ABS: one controller per wheel, reading only that wheel's speed against the
+    // road (as a real ABS does with its wheel-speed sensors).
+    absActive = false;
+    for (int i = 0; i < 4; ++i) {
+        double& pressure = absPressure[static_cast<size_t>(i)];
+        const auto& s = wheels[static_cast<size_t>(i)].state;
+        if (!p.abs || brake <= 0.0 || std::abs(s.vLong) < p.absMinSpeed) {
+            pressure = 1.0;
+            continue;
+        }
+        const double slip = (s.omega * wheels[static_cast<size_t>(i)].radius() - s.vLong) / std::abs(s.vLong);
+        if (slip < -p.absTargetSlip) pressure *= 0.9;               // wheel starting to lock: release
+        else pressure = std::min(1.0, pressure + 4.0 * dt);         // recovered: build pressure again
+        absActive = absActive || pressure < 1.0;
+    }
+
+    const double front = brake * p.brakeTorqueFront, rear = brake * p.brakeTorqueRear;
+    wheels[FL].state.brakeTorque = front * absPressure[FL];
+    wheels[FR].state.brakeTorque = front * absPressure[FR];
+    // The handbrake is mechanical: ABS can't release it.
+    wheels[RL].state.brakeTorque = rear * absPressure[RL] + hand * p.handbrakeTorque;
+    wheels[RR].state.brakeTorque = rear * absPressure[RR] + hand * p.handbrakeTorque;
 }
 
 void Vehicle::step(double dt, const Ground& ground, const Vec3& gravity) {
     applySteering();
-    applyBrakes();
+    applyBrakes(dt);
 
     body.applyForce(gravity * body.mass());
     const Vec3 v = body.linearVelocity;

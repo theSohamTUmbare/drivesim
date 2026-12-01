@@ -65,7 +65,7 @@ int main(int argc, char** argv) {
         {"80-120 km/h (s)", [](auto& r) { return fmt("%.2f", r.accel.t80to120); }, ""},
         {"Quarter mile (s)", [](auto& r) { return fmt("%.2f", r.accel.quarterMile); }, "16.5 - 17.5"},
         {"  trap speed (km/h)", [](auto& r) { return fmt("%.0f", r.accel.trapSpeed); }, ""},
-        {"100-0 km/h, stamp (m)", [](auto& r) { return fmt("%.1f", r.brakeStamp.distance) + (r.brakeStamp.wheelsLocked ? " (locked)" : ""); }, ""},
+        {"100-0 km/h, full pedal (m)", [](auto& r) { return fmt("%.1f", r.brakeStamp.distance) + (r.brakeStamp.wheelsLocked ? " (locked)" : ""); }, ""},
         {"100-0 km/h, threshold (m)", [](auto& r) { return fmt("%.1f", r.brakeThreshold.distance); }, "36 - 41 (with ABS)"},
         {"  mean decel, threshold (g)", [](auto& r) { return fmt("%.2f", r.brakeThreshold.meanDecelG); }, ""},
         {"Skidpad 40 m radius (g)", [](auto& r) { return fmt("%.2f", r.skidpad.maxLatG); }, "0.80 - 0.88"},

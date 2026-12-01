@@ -26,6 +26,7 @@ struct GearboxParams {
     double shiftTime = 0.25;          // s, clutch open while the gear changes
     double autoUpshiftRpm = 6300.0;   // automatic mode
     double autoDownshiftRpm = 2500.0; // automatic mode
+    double efficiency = 0.95;         // share of torque that survives the gear mesh + bearings
 };
 
 enum class DiffType { Open, Locked, ClutchLsd };
@@ -35,6 +36,7 @@ struct DifferentialParams {
     double finalDrive = 3.90;
     double preloadTorque = 0.0; // N·m (clutch LSD): locking torque at zero input
     double lockRatio = 0.0;     // clutch LSD: extra locking torque per N·m of input torque
+    double efficiency = 0.95;   // hypoid final drive + differential bearings
 };
 
 enum class DriveLayout { RearWheelDrive, FrontWheelDrive };

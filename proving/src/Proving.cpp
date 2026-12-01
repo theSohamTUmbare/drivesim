@@ -129,7 +129,7 @@ BrakingResult runBraking(const VehicleParams& p, BrakeStyle style, double fromKm
         car.inputs.brake = pedal;
         car.step(kDt, ground);
         t += kDt;
-        if (car.forwardSpeed() > 1.0)
+        if (car.forwardSpeed() > 3.0) // ABS hands over below walking pace, like real systems
             for (const auto& w : car.wheels) r.wheelsLocked = r.wheelsLocked || w.state.locked;
     }
     const Vec3 moved = car.body.position - start;

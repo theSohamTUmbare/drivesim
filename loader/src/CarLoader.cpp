@@ -77,6 +77,12 @@ public:
         return v.get<std::string>();
     }
 
+    bool boolean(const char* key) {
+        const json& v = raw(key);
+        if (!v.is_boolean()) fail(path(key), "expected true or false");
+        return v.get<bool>();
+    }
+
     std::string choice(const char* key, std::initializer_list<const char*> options) {
         const std::string s = str(key);
         std::string all;
@@ -230,6 +236,7 @@ GearboxParams readGearbox(const Part& p) {
     g.autoUpshiftRpm = f.num("auto_upshift_rpm", 500, 25000);
     g.autoDownshiftRpm = f.num("auto_downshift_rpm", 300, 25000);
     if (g.autoDownshiftRpm >= g.autoUpshiftRpm) fail(f.path("auto_downshift_rpm"), "must be below auto_upshift_rpm");
+    g.efficiency = f.num("efficiency", 0.5, 1.0);
     f.done();
     return g;
 }
@@ -241,6 +248,7 @@ DifferentialParams readDifferential(const Part& p) {
     const std::string kind = f.choice("kind", {"open", "locked", "clutch_lsd"});
     d.type = kind == "open" ? DiffType::Open : kind == "locked" ? DiffType::Locked : DiffType::ClutchLsd;
     d.finalDrive = f.num("final_drive_ratio", 1.0, 10.0);
+    d.efficiency = f.num("efficiency", 0.5, 1.0);
     if (d.type == DiffType::ClutchLsd) { // only an LSD has these; elsewhere they are unknown fields
         d.preloadTorque = f.num("lsd_preload_nm", 0, 5000);
         d.lockRatio = f.num("lsd_lock_ratio", 0, 5);
@@ -316,6 +324,8 @@ void readBrakes(const Part& p, VehicleParams& v) {
     v.brakeTorqueFront = f.num("front_torque_nm", 0, 20000);
     v.brakeTorqueRear = f.num("rear_torque_nm", 0, 20000);
     v.handbrakeTorque = f.num("handbrake_torque_nm", 0, 20000);
+    v.abs = f.boolean("abs");
+    if (v.abs) v.absTargetSlip = f.num("abs_target_slip", 0.02, 0.3); // only an ABS system has this
     f.done();
 }
 

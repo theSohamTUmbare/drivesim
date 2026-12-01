@@ -1,7 +1,7 @@
 {
   "type": "car",
   "name": "Sedan (RWD) sport pack",
-  "description": "Same car with a limited-slip diff, stiffer rear springs and grippier tires - built from the same parts, with overrides.",
+  "description": "Same car with ABS, a limited-slip diff, stiffer springs and bars, and grippier tires - built from the same parts, with overrides.",
   "chassis": {
     "mass_kg": 1400,
     "size_m": [4.5, 1.4, 1.8],
@@ -21,7 +21,7 @@
   "clutch": "clutches/single_plate_350",
   "gearbox": "gearboxes/6mt_road",
   "differential": "differentials/clutch_lsd_3_90",
-  "brakes": "brakes/sedan_road",
+  "brakes": "brakes/sedan_road_abs",
   "suspension_front": { "base": "suspensions/sedan_front", "spring_rate_n_per_m": 36000, "anti_roll_bar_n_per_m": 18000 },
   "suspension_rear": { "base": "suspensions/sedan_rear", "spring_rate_n_per_m": 36000, "damper_rebound_n_s_per_m": 2900, "anti_roll_bar_n_per_m": 8000 },
   "wheel_front": "wheels/road_16in",

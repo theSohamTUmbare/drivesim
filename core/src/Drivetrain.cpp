@@ -221,10 +221,17 @@ void Drivetrain::step(double dt, std::array<Wheel, 4>& wheels, double driverThro
     s.omega.at(kEngine) = state.engineOmega + state.engineTorque * s.invI.at(kEngine) * dt;
 
     // ---- connections (velocity rules with torque budgets)
-    // Brakes + rolling resistance: drive wheel speed to zero, limited by friction torque.
+    // Brakes + rolling resistance + drivetrain friction: drive wheel speed to
+    // zero, limited by friction torque. Gear-mesh and bearing losses scale with
+    // the torque being transmitted (last step's), and always oppose rotation, so
+    // they cost power when driving and add to engine braking when coasting.
+    const double loss = 1.0 - m_p.gearbox.efficiency * m_p.differential.efficiency;
     for (int i = 0; i < 4; ++i) {
         const Wheel& w = wheels.at(static_cast<size_t>(i));
-        const double cap = (w.state.brakeTorque + w.params.tire.rollingResistance * w.state.Fz * w.radius()) * dt;
+        const bool driven = i == L || i == R;
+        const double friction = driven && G != 0.0 ? loss * std::abs(w.state.driveTorque) : 0.0;
+        const double cap =
+            (w.state.brakeTorque + w.params.tire.rollingResistance * w.state.Fz * w.radius() + friction) * dt;
         s.add({{i, 1.0}}, -cap, cap);
     }
     // Clutch + gearbox + open-diff kinematics: engine = G * average(driven wheels).

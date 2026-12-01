@@ -1,0 +1,9 @@
+{
+  "type": "brakes",
+  "name": "Road sedan brakes with ABS, balanced",
+  "front_torque_nm": 3000,
+  "rear_torque_nm": 1400,
+  "handbrake_torque_nm": 2500,
+  "abs": true,
+  "abs_target_slip": 0.1
+}

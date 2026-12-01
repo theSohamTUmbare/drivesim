@@ -1,0 +1,8 @@
+{
+  "type": "differential",
+  "name": "Clutch-pack limited-slip differential, 3.90 final drive",
+  "kind": "clutch_lsd",
+  "final_drive_ratio": 3.90,
+  "lsd_preload_nm": 60,
+  "lsd_lock_ratio": 0.35
+}

@@ -1,0 +1,17 @@
+{
+  "type": "tire",
+  "name": "Touring road tire, dry asphalt",
+  "mu_long": 1.05,
+  "mu_lat": 1.00,
+  "peak_slip_ratio": 0.12,
+  "peak_slip_angle_deg": 9.0,
+  "shape_long_c": 1.50,
+  "shape_long_e": 0.50,
+  "shape_lat_c": 1.35,
+  "shape_lat_e": 0.10,
+  "nominal_load_n": 3500,
+  "load_sensitivity": 0.10,
+  "relax_length_long_m": 0.15,
+  "relax_length_lat_m": 0.45,
+  "rolling_resistance": 0.012
+}

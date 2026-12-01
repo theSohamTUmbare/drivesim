@@ -5,7 +5,7 @@
 
 namespace drive {
 
-Vehicle::Vehicle(const VehicleParams& p) : m_params(p) {
+Vehicle::Vehicle(const VehicleParams& p) : drivetrain(p.drivetrain), m_params(p) {
     const Vec3 I = (p.inertia.lengthSq() > 0.0)
                        ? p.inertia
                        : boxInertia(p.mass, p.bodySize.x, p.bodySize.y, p.bodySize.z);
@@ -22,9 +22,10 @@ Vehicle::Vehicle(const VehicleParams& p) : m_params(p) {
         {xr, h, +0.5 * p.trackRear},  // RR
     };
     for (int i = 0; i < 4; ++i) {
-        SuspensionParams sp = (i < 2) ? p.front : p.rear;
+        const bool front = i < 2;
+        SuspensionParams sp = front ? p.front : p.rear;
         sp.mountLocal = mounts[i];
-        wheels[i] = Wheel(sp, p.wheel);
+        wheels[i] = Wheel(sp, front ? p.wheelFront : p.wheelRear);
     }
 }
 
@@ -35,6 +36,8 @@ void Vehicle::reset(const Vec3& position, const Quat& orientation) {
     body.angularVelocity = {};
     body.clearAccumulators();
     for (auto& w : wheels) w.reset();
+    drivetrain.reset();
+    inputs = {};
 }
 
 double Vehicle::touchdownHeight() const {
@@ -68,21 +71,10 @@ void Vehicle::applySteering() {
     wheels[RR].state.steerAngle = 0.0;
 }
 
-void Vehicle::applyDriveAndBrakes() {
+void Vehicle::applyBrakes() {
     const auto& p = m_params;
-
-    // Placeholder engine: constant power above the torque cap, split 50/50
-    // (an open differential delivers equal torque to both sides).
-    const double wAvg = 0.5 * (std::abs(wheels[RL].state.omega) + std::abs(wheels[RR].state.omega));
-    const double available = std::min(p.maxWheelTorque, p.maxPower / std::max(wAvg, 1e-3));
-    const double total = std::clamp(inputs.throttle, 0.0, 1.0) * available * (inputs.reverse ? -1.0 : 1.0);
-
     const double brake = std::clamp(inputs.brake, 0.0, 1.0);
     const double hand = std::clamp(inputs.handbrake, 0.0, 1.0);
-
-    wheels[FL].state.driveTorque = wheels[FR].state.driveTorque = 0.0;
-    wheels[RL].state.driveTorque = wheels[RR].state.driveTorque = 0.5 * total;
-
     wheels[FL].state.brakeTorque = wheels[FR].state.brakeTorque = brake * p.brakeTorqueFront;
     wheels[RL].state.brakeTorque = wheels[RR].state.brakeTorque =
         brake * p.brakeTorqueRear + hand * p.handbrakeTorque;
@@ -90,14 +82,24 @@ void Vehicle::applyDriveAndBrakes() {
 
 void Vehicle::step(double dt, const Ground& ground, const Vec3& gravity) {
     applySteering();
-    applyDriveAndBrakes();
+    applyBrakes();
 
     body.applyForce(gravity * body.mass());
-
     const Vec3 v = body.linearVelocity;
     body.applyForce(v * (-0.5 * m_params.airDensity * m_params.dragArea * v.length()));
 
-    for (auto& w : wheels) w.step(body, ground, dt);
+    // 1. Suspension + tire forces on the body (uses current wheel spin).
+    for (auto& w : wheels) w.updateForces(body, ground, dt);
+
+    // 2. All rotating parts together: engine, clutch, gears, diff, brakes, wheels.
+    if (inputs.shiftRequest != 0) {
+        drivetrain.requestShift(inputs.shiftRequest);
+        inputs.shiftRequest = 0;
+    }
+    drivetrain.step(dt, wheels, inputs.throttle, forwardSpeed());
+    for (auto& w : wheels) w.finishSpin(dt);
+
+    // 3. Move the body.
     body.integrate(dt);
 }
 

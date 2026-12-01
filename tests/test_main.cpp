@@ -3,14 +3,18 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <numbers>
+#include <sstream>
 #include <string>
 #include <vector>
 
 #include "drive/RigidBody.h"
 #include "drive/Simulation.h"
 #include "drive/Vehicle.h"
+#include "drive/load/CarLoader.h"
 
 using namespace drive;
 
@@ -237,9 +241,33 @@ static void settle(Vehicle& car, const Ground& ground, double seconds) {
     for (int i = 0; i < static_cast<int>(seconds / kDt); ++i) car.step(kDt, ground);
 }
 
+// Rolling at `speed` in neutral (engine idling, decoupled).
 static void launchAt(Vehicle& car, double speed) {
     car.body.linearVelocity = car.body.toWorldDir({speed, 0, 0});
     for (auto& w : car.wheels) w.state.omega = speed / w.radius();
+    car.drivetrain.state.automatic = false;
+    car.drivetrain.state.gear = 0;
+}
+
+// Rolling at `speed` in `gear` with the clutch locked and the engine matched.
+static void cruiseInGear(Vehicle& car, double speed, int gear) {
+    launchAt(car, speed);
+    auto& d = car.drivetrain;
+    d.state.gear = gear;
+    d.state.clutchLocked = true;
+    d.state.clutchEngagement = 1.0;
+    d.state.engineOmega = speed / car.wheels[d.drivenLeft()].radius() * d.totalRatio();
+}
+
+// Flat torque, no engine braking, one gear: makes the expected answers exact.
+static VehicleParams flatTorqueCar(double torque, double motoring, double totalRatio) {
+    VehicleParams p = noAero();
+    p.drivetrain.engine.torqueCurve = Curve::constant(torque);
+    p.drivetrain.engine.motoringCurve = Curve::constant(motoring);
+    p.drivetrain.engine.redlineRpm = 20000;
+    p.drivetrain.gearbox.ratios = {1.0};
+    p.drivetrain.differential.finalDrive = totalRatio;
+    return p;
 }
 
 TEST(parked_car_stays_perfectly_still) {
@@ -272,31 +300,213 @@ TEST(coasting_matches_rolling_resistance) {
     // Rolling resistance acts on the wheels; the spinning wheels' inertia adds
     // effective mass: a = Crr*m*g / (m + 4*I/R^2)
     const double R = car.wheels[0].radius();
-    const double Crr = p.wheel.tire.rollingResistance;
-    const double a = Crr * p.mass * kG / (p.mass + 4.0 * p.wheel.spinInertia / (R * R));
+    const double Crr = p.wheelFront.tire.rollingResistance;
+    const double a = Crr * p.mass * kG / (p.mass + 4.0 * p.wheelFront.spinInertia / (R * R));
     EXPECT_NEAR(v0 - v1, a * 5.0, 0.01);
     // and it rolls dead straight
     EXPECT_NEAR(car.body.position.z, 0.0, 1e-3);
 }
 
-TEST(acceleration_matches_newtons_law) {
-    VehicleParams p = noAero();
-    p.maxWheelTorque = 1000.0; // well below the traction limit
-    p.maxPower = 1e9;          // so torque stays constant
+// Effective mass of the car with its wheels and engine spinning up too.
+static double effectiveMass(const VehicleParams& p, double R, double G) {
+    return p.mass + 4.0 * p.wheelFront.spinInertia / (R * R) + p.drivetrain.engine.inertia * G * G / (R * R);
+}
+
+TEST(acceleration_matches_newtons_law_through_the_gears) {
+    const double T = 150.0, G = 3.0;
+    const VehicleParams p = flatTorqueCar(T, 0.0, G);
     Vehicle car(p);
     FlatGround ground;
-    settle(car, ground, 5.0);
+    settle(car, ground, 3.0);
+    cruiseInGear(car, 15.0, 1);
     car.inputs.throttle = 1.0;
-    for (int i = 0; i < 1000; ++i) car.step(kDt, ground); // past the initial transient
+    for (int i = 0; i < 1000; ++i) car.step(kDt, ground);
     const double v0 = car.forwardSpeed();
     for (int i = 0; i < 2000; ++i) car.step(kDt, ground);
     const double v1 = car.forwardSpeed();
 
-    // m*a = T/R - Crr*m*g - (wheel spin-up), so a = (T/R - Crr*m*g) / (m + 4*I/R^2)
+    // a = (T*G/R - Crr*m*g) / (m + 4*Iw/R^2 + Ie*G^2/R^2)
     const double R = car.wheels[0].radius();
-    const double expected = (p.maxWheelTorque / R - p.wheel.tire.rollingResistance * p.mass * kG) /
-                            (p.mass + 4.0 * p.wheel.spinInertia / (R * R));
+    const double expected =
+        (T * G / R - p.wheelFront.tire.rollingResistance * p.mass * kG) / effectiveMass(p, R, G);
     EXPECT_NEAR((v1 - v0) / 2.0, expected, expected * 0.02);
+    // The clutch held, and the engine turns exactly G times the driven wheels.
+    const auto& d = car.drivetrain;
+    EXPECT_TRUE(d.state.clutchLocked);
+    const double carrier = 0.5 * (car.wheels[RL].state.omega + car.wheels[RR].state.omega);
+    EXPECT_NEAR(d.state.engineOmega / (G * carrier), 1.0, 1e-3);
+}
+
+TEST(engine_braking_matches_motoring_torque) {
+    const double Tm = -40.0, G = 3.0;
+    const VehicleParams p = flatTorqueCar(150.0, Tm, G);
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 3.0);
+    cruiseInGear(car, 20.0, 1);
+    for (int i = 0; i < 500; ++i) car.step(kDt, ground);
+    const double v0 = car.forwardSpeed();
+    for (int i = 0; i < 2000; ++i) car.step(kDt, ground);
+    const double v1 = car.forwardSpeed();
+
+    const double R = car.wheels[0].radius();
+    const double expected =
+        (-Tm * G / R + p.wheelFront.tire.rollingResistance * p.mass * kG) / effectiveMass(p, R, G);
+    EXPECT_NEAR((v0 - v1) / 2.0, expected, expected * 0.02);
+}
+
+TEST(first_gear_top_speed_is_set_by_the_rev_limiter) {
+    const VehicleParams p = noAero();
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 3.0);
+    car.drivetrain.state.automatic = false;
+    car.drivetrain.state.gear = 1;
+    car.inputs.throttle = 1.0;
+    double maxRpm = 0.0;
+    for (int i = 0; i < 15000; ++i) {
+        car.step(kDt, ground);
+        maxRpm = std::max(maxRpm, car.drivetrain.rpm());
+    }
+    const auto& dp = p.drivetrain;
+    const double G = dp.gearbox.ratios[0] * dp.differential.finalDrive;
+    const double expected = dp.engine.redlineRpm * 2.0 * kPi / 60.0 / G * car.wheels[RL].radius(); // ~17.4 m/s
+    EXPECT_NEAR(car.forwardSpeed(), expected, expected * 0.03);
+    EXPECT_TRUE(maxRpm < dp.engine.redlineRpm + 200.0);
+}
+
+TEST(automatic_gearbox_drives_through_the_gears) {
+    Vehicle car; // with aero drag
+    FlatGround ground;
+    settle(car, ground, 3.0);
+    car.inputs.throttle = 1.0;
+    double maxRpm = 0.0, minRpm = 1e9, t100 = -1.0;
+    for (int i = 0; i < 30000; ++i) {
+        car.step(kDt, ground);
+        maxRpm = std::max(maxRpm, car.drivetrain.rpm());
+        minRpm = std::min(minRpm, car.drivetrain.rpm());
+        if (t100 < 0.0 && car.forwardSpeed() >= 100.0 / 3.6) t100 = i * kDt;
+    }
+    const auto& dp = car.params().drivetrain;
+    EXPECT_TRUE(car.drivetrain.state.gear >= 4);
+    EXPECT_TRUE(maxRpm < dp.engine.redlineRpm);        // shifts before the limiter
+    EXPECT_TRUE(minRpm > dp.engine.idleRpm - 150.0);   // never bogs down or stalls
+    // Sanity window for a 152 hp, 1400 kg RWD sedan (real cars: ~8.5-10 s).
+    EXPECT_TRUE(t100 > 6.0 && t100 < 12.0);
+    std::printf("    (0-100 km/h: %.2f s, gear %d after 30 s at %.0f km/h)\n", t100, car.drivetrain.state.gear,
+                car.forwardSpeed() * 3.6);
+}
+
+// Wheel speed ratio across the driven axle in a steady low-speed left turn.
+static double rearSpeedRatioInTurn(DiffType diff, double steerAngle) {
+    VehicleParams p = noAero();
+    p.drivetrain.differential.type = diff;
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 3.0);
+    car.inputs.steer = steerAngle / p.maxSteerAngle;
+    for (int i = 0; i < 15000; ++i) {
+        car.inputs.throttle = std::clamp(0.5 * (5.0 - car.forwardSpeed()), 0.0, 1.0);
+        car.step(kDt, ground);
+    }
+    return car.wheels[RR].state.omega / car.wheels[RL].state.omega; // outer / inner
+}
+
+TEST(open_diff_lets_wheels_differ_locked_diff_does_not) {
+    const VehicleParams p;
+    const double steer = 0.1;
+    const double R = p.wheelbase / std::tan(steer); // turn radius at the rear axle
+    const double geometric = (R + 0.5 * p.trackRear) / (R - 0.5 * p.trackRear);
+    EXPECT_NEAR(rearSpeedRatioInTurn(DiffType::Open, steer), geometric, (geometric - 1.0) * 0.05);
+    EXPECT_NEAR(rearSpeedRatioInTurn(DiffType::Locked, steer), 1.0, 1e-4);
+}
+
+// ---------------------------------------------------------------- part files
+static const std::filesystem::path kData = DRIVE_DATA_DIR;
+
+static std::string readText(const std::filesystem::path& file) {
+    std::ifstream in(file, std::ios::binary);
+    std::stringstream ss;
+    ss << in.rdbuf();
+    return ss.str();
+}
+
+static std::string replaceOnce(std::string s, const std::string& from, const std::string& to) {
+    const auto pos = s.find(from);
+    if (pos != std::string::npos) s.replace(pos, from.size(), to);
+    return s;
+}
+
+static std::string loadError(const std::string& json) {
+    try {
+        load::loadCarFromString(json, kData / "parts", "test.json");
+    } catch (const load::LoadError& e) {
+        return e.what();
+    }
+    return "";
+}
+
+TEST(reference_car_file_matches_the_reference_car) {
+    const VehicleParams f = load::loadCar(kData / "cars" / "sedan_rwd.json", kData / "parts");
+    const VehicleParams d; // C++ defaults: the car every physics test above uses
+    EXPECT_NEAR(f.mass, d.mass, 1e-9);
+    EXPECT_NEAR(f.wheelbase, d.wheelbase, 1e-9);
+    EXPECT_NEAR(f.mountHeight, d.mountHeight, 1e-9);
+    EXPECT_NEAR(f.maxSteerAngle, d.maxSteerAngle, 1e-3);
+    EXPECT_NEAR(f.rear.springRate, d.rear.springRate, 1e-9);
+    EXPECT_NEAR(f.rear.wheelRadius, d.rear.wheelRadius, 1e-9);
+    EXPECT_NEAR(f.wheelRear.tire.muLat, d.wheelRear.tire.muLat, 1e-9);
+    EXPECT_NEAR(f.wheelRear.tire.peakSlipAngle, d.wheelRear.tire.peakSlipAngle, 1e-3);
+    EXPECT_NEAR(f.brakeTorqueFront, d.brakeTorqueFront, 1e-9);
+    EXPECT_TRUE(f.drivetrain.gearbox.ratios == d.drivetrain.gearbox.ratios);
+    EXPECT_NEAR(f.drivetrain.differential.finalDrive, d.drivetrain.differential.finalDrive, 1e-9);
+    for (double rpm : {900.0, 2500.0, 4000.0, 6500.0})
+        EXPECT_NEAR(f.drivetrain.engine.torqueCurve(rpm), d.drivetrain.engine.torqueCurve(rpm), 1e-9);
+}
+
+TEST(part_overrides_change_only_what_they_name) {
+    const VehicleParams s = load::loadCar(kData / "cars" / "sedan_rwd_sport.json", kData / "parts");
+    const VehicleParams d;
+    EXPECT_NEAR(s.rear.springRate, 36000.0, 1e-9);
+    EXPECT_NEAR(s.rear.damperRebound, 2900.0, 1e-9);
+    EXPECT_NEAR(s.rear.damperBump, d.rear.damperBump, 1e-9); // inherited from the base part
+    EXPECT_NEAR(s.wheelRear.tire.muLat, 1.10, 1e-9);
+    EXPECT_NEAR(s.wheelRear.tire.peakSlipAngle, 8.0 * kPi / 180.0, 1e-9);
+    EXPECT_NEAR(s.wheelRear.tire.relaxLengthLat, d.wheelRear.tire.relaxLengthLat, 1e-9);
+    EXPECT_TRUE(s.drivetrain.differential.type == DiffType::ClutchLsd);
+}
+
+TEST(part_file_mistakes_are_reported_clearly) {
+    const std::string car = readText(kData / "cars" / "sedan_rwd.json");
+    EXPECT_TRUE(!car.empty());
+    EXPECT_TRUE(loadError(car).empty()); // the untouched file loads
+
+    const std::string typo = loadError(replaceOnce(car, "\"drag_area_m2\"", "\"drag_aera_m2\""));
+    EXPECT_TRUE(typo.find("drag_area_m2") != std::string::npos); // missing the real field
+
+    const std::string extra = loadError(replaceOnce(car, "\"mass_kg\": 1400,", "\"mass_kg\": 1400, \"colour\": \"red\","));
+    EXPECT_TRUE(extra.find("colour") != std::string::npos && extra.find("unknown field") != std::string::npos);
+
+    const std::string range = loadError(replaceOnce(
+        car, "\"tires_rear\": \"tires/touring_road\"", "\"tires_rear\": {\"base\": \"tires/touring_road\", \"mu_lat\": 30}"));
+    EXPECT_TRUE(range.find("mu_lat") != std::string::npos && range.find("got 30") != std::string::npos);
+    std::printf("    (example error: %s)\n", range.c_str());
+
+    const std::string missing = loadError(replaceOnce(car, "engines/i4_2l_na", "engines/v12_imaginary"));
+    EXPECT_TRUE(missing.find("not found") != std::string::npos);
+
+    const std::string wrongKind = loadError(replaceOnce(car, "\"clutch\": \"clutches/single_plate_350\"",
+                                                        "\"clutch\": \"gearboxes/6mt_road\""));
+    EXPECT_TRUE(wrongKind.find("expected \"clutch\"") != std::string::npos);
+}
+
+TEST(loaded_sport_car_drives) {
+    Vehicle car(load::loadCar(kData / "cars" / "sedan_rwd_sport.json", kData / "parts"));
+    FlatGround ground;
+    settle(car, ground, 3.0);
+    car.inputs.throttle = 1.0;
+    for (int i = 0; i < 5000; ++i) car.step(kDt, ground);
+    EXPECT_TRUE(car.forwardSpeed() > 12.0);
 }
 
 TEST(locked_wheel_braking_uses_sliding_grip_then_stays_stopped) {

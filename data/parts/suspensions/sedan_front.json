@@ -1,0 +1,10 @@
+{
+  "type": "suspension",
+  "name": "Sedan front suspension, ~1.5 Hz ride",
+  "rest_length_m": 0.35,
+  "spring_rate_n_per_m": 31000,
+  "damper_bump_n_s_per_m": 1500,
+  "damper_rebound_n_s_per_m": 2500,
+  "max_compression_m": 0.20,
+  "bump_stop_rate_n_per_m": 250000
+}

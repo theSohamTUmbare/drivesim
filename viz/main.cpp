@@ -4,20 +4,23 @@
 // Controls:
 //   W / Up     throttle          S / Down   brake
 //   A / D      steer             Space      handbrake
-//   Q          toggle reverse    R          reset car
-//   1..4       kick a corner     T          10x slow motion
-//   P          pause             C          chase / orbit camera
-//   RMB drag   orbit, wheel = zoom
+//   E / Q      gear up / down    M          automatic <-> manual
+//              (automatic: Q at a standstill = Reverse, E = Drive)
+//   R          reset car         1..4       kick a corner
+//   T          10x slow motion   P          pause
+//   C          chase / orbit camera, RMB drag orbit, wheel = zoom
 //
-// Automation: drive_viz --demo --frames N --screenshot out.png
-//   (--demo drives a scripted launch + turn; renders N frames, saves, exits)
+// drive_viz [--car data/cars/x.json] [--demo --frames N --screenshot out.png]
+//   --demo drives a scripted launch + turn; renders N frames, saves, exits.
 
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <string>
 
 #include "raylib.h"
@@ -25,6 +28,7 @@
 
 #include "drive/Simulation.h"
 #include "drive/Vehicle.h"
+#include "drive/load/CarLoader.h"
 
 using namespace drive;
 
@@ -130,18 +134,28 @@ int main(int argc, char** argv) {
     int autoFrames = 0;
     bool demo = false;
     std::string screenshot;
+    std::filesystem::path carFile = std::filesystem::path(DRIVE_DATA_DIR) / "cars" / "sedan_rwd.json";
     for (int i = 1; i < argc; ++i) {
         if (!std::strcmp(argv[i], "--frames") && i + 1 < argc) autoFrames = std::atoi(argv[++i]);
         else if (!std::strcmp(argv[i], "--screenshot") && i + 1 < argc) screenshot = argv[++i];
+        else if (!std::strcmp(argv[i], "--car") && i + 1 < argc) carFile = argv[++i];
         else if (!std::strcmp(argv[i], "--demo")) demo = true;
     }
 
+    VehicleParams params;
+    try {
+        params = load::loadCar(carFile, std::filesystem::path(DRIVE_DATA_DIR) / "parts");
+    } catch (const load::LoadError& e) {
+        std::fprintf(stderr, "Could not load car: %s\n", e.what());
+        return 1;
+    }
+
     SetConfigFlags(FLAG_MSAA_4X_HINT | FLAG_VSYNC_HINT | FLAG_WINDOW_RESIZABLE | FLAG_WINDOW_HIGHDPI);
-    InitWindow(1280, 720, "drivecore - physics debug view");
+    InitWindow(1280, 720, TextFormat("drivecore - %s", params.name.c_str()));
     SetTargetFPS(60);
 
     FlatGround ground;
-    Vehicle car;
+    Vehicle car(params);
     const Vec3 dropPos{0, car.touchdownHeight() + 0.15, 0};
     car.reset(dropPos);
 
@@ -169,9 +183,9 @@ int main(int argc, char** argv) {
         double tSteer = ((IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) ? 1.0 : 0.0) -
                         ((IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) ? 1.0 : 0.0);
         double tHand = IsKeyDown(KEY_SPACE) ? 1.0 : 0.0;
-        if (demo) { // scripted: launch, then a long left-hander
-            tThrottle = t < 4.0 ? 1.0 : 0.45;
-            tSteer = t < 4.0 ? 0.0 : 0.35;
+        if (demo) { // scripted: full-throttle launch through the gears, then a gentle left-hander
+            tThrottle = t < 9.0 ? 1.0 : 0.5;
+            tSteer = t < 9.0 ? 0.0 : 0.15;
             tBrake = tHand = 0.0;
         }
         // Keyboard assist only (not physics): less steering lock at speed.
@@ -181,9 +195,14 @@ int main(int argc, char** argv) {
         brake = approach(brake, tBrake, 3.0, 6.0, frameDt);
         hand = approach(hand, tHand, 8.0, 8.0, frameDt);
         steer = approach(steer, tSteer * steerLimit, 1.8, 3.0, frameDt);
-        car.inputs = {throttle, brake, hand, steer, car.inputs.reverse};
+        car.inputs.throttle = throttle;
+        car.inputs.brake = brake;
+        car.inputs.handbrake = hand;
+        car.inputs.steer = steer;
 
-        if (IsKeyPressed(KEY_Q)) car.inputs.reverse = !car.inputs.reverse;
+        if (IsKeyPressed(KEY_E)) car.inputs.shiftRequest += 1;
+        if (IsKeyPressed(KEY_Q)) car.inputs.shiftRequest -= 1;
+        if (IsKeyPressed(KEY_M)) car.drivetrain.state.automatic = !car.drivetrain.state.automatic;
         if (IsKeyPressed(KEY_R)) car.reset(dropPos);
         if (IsKeyPressed(KEY_P)) sim.paused = !sim.paused;
         if (IsKeyPressed(KEY_T)) sim.timeScale = (sim.timeScale < 1.0) ? 1.0 : 0.1;
@@ -275,26 +294,42 @@ int main(int argc, char** argv) {
 
         // ---- HUD
         const int sw = GetScreenWidth();
-        DrawRectangle(10, 10, 420, 200, kPanel);
+        const auto& ds = car.drivetrain.state;
+        const auto& ep = car.params().drivetrain.engine;
+        DrawRectangle(10, 10, 420, 262, kPanel);
         DrawText(TextFormat("%5.0f km/h", std::abs(speed) * 3.6), 20, 16, 30, RAYWHITE);
-        DrawText(car.inputs.reverse ? "R" : "D", 190, 16, 30, car.inputs.reverse ? ORANGE : GREEN);
-        DrawText(TextFormat("physics %.0f Hz | %d steps/frame | t %.1f s", sim.hz(), lastSteps, sim.simTime()), 230, 18,
-                 10, GRAY);
-        DrawText(TextFormat("%s%s", sim.timeScale < 1.0 ? "[SLOW-MO 0.1x] " : "", sim.paused ? "[PAUSED]" : ""), 230, 32,
+        const char* gearText = ds.gear < 0 ? "R" : ds.gear == 0 ? "N" : TextFormat("%d", ds.gear);
+        DrawText(gearText, 196, 16, 30, ds.gear < 0 ? ORANGE : ds.shiftTimer > 0.0 ? YELLOW : GREEN);
+        DrawText(ds.automatic ? "AUTO" : "MANUAL", 222, 30, 10, GRAY);
+        DrawText(TextFormat("physics %.0f Hz | %d steps/frame", sim.hz(), lastSteps), 270, 16, 10, GRAY);
+        DrawText(TextFormat("%s%s", sim.timeScale < 1.0 ? "[SLOW-MO 0.1x] " : "", sim.paused ? "[PAUSED]" : ""), 270, 30,
                  10, YELLOW);
-        drawBar(20, 52, 120, "throttle", throttle, GREEN);
-        drawBar(20, 64, 120, "brake", brake, RED);
-        drawBar(220, 52, 120, "handbrake", hand, ORANGE);
-        DrawText(TextFormat("steer %+5.1f deg", car.wheels[FL].state.steerAngle * 180.0 / PI), 220, 64, 10, LIGHTGRAY);
-        DrawText("     load N   slip%   angle   Fx N    Fy N", 20, 84, 10, GRAY);
+        // Tachometer: bar to the rev limiter, red zone above the auto-upshift point.
+        const double rpmNow = car.drivetrain.rpm();
+        const int tachW = 390;
+        const float redFrac = (float)(car.params().drivetrain.gearbox.autoUpshiftRpm / ep.redlineRpm);
+        DrawRectangle(20, 54, tachW, 12, {45, 48, 58, 255});
+        DrawRectangle(20 + (int)(tachW * redFrac), 54, tachW - (int)(tachW * redFrac), 12, {90, 30, 30, 255});
+        DrawRectangle(20, 54, (int)(tachW * std::clamp(rpmNow / ep.redlineRpm, 0.0, 1.0)), 12,
+                      ds.limiter ? RED : Color{120, 200, 255, 255});
+        DrawText(TextFormat("%5.0f rpm   engine %4.0f Nm   clutch %3.0f%% %s", rpmNow, ds.engineTorque,
+                            ds.clutchEngagement * 100.0, ds.clutchLocked ? "locked" : "slipping"),
+                 20, 70, 10, LIGHTGRAY);
+        drawBar(20, 88, 120, "throttle", throttle, GREEN);
+        drawBar(20, 100, 120, "brake", brake, RED);
+        drawBar(220, 88, 120, "handbrake", hand, ORANGE);
+        DrawText(TextFormat("steer %+5.1f deg", car.wheels[FL].state.steerAngle * 180.0 / PI), 220, 100, 10, LIGHTGRAY);
+        DrawText("     load N  slip%  angle   Fx N   Fy N  drive Nm", 20, 120, 10, GRAY);
         for (int i = 0; i < 4; ++i) {
             const auto& s = car.wheels[i].state;
-            DrawText(TextFormat("%s  %6.0f  %6.1f  %5.1f  %6.0f  %6.0f", kWheelNames[i], s.Fz, s.slipRatio * 100.0,
-                                s.slipAngle * 180.0 / PI, s.Fx, s.Fy),
-                     20, 100 + i * 16, 10, kWheelColors[i]);
+            DrawText(TextFormat("%s  %6.0f %6.1f %6.1f %6.0f %6.0f %7.0f", kWheelNames[i], s.Fz, s.slipRatio * 100.0,
+                                s.slipAngle * 180.0 / PI, s.Fx, s.Fy, s.driveTorque),
+                     20, 136 + i * 16, 10, kWheelColors[i]);
         }
-        DrawText("W/S throttle-brake  A/D steer  SPACE handbrake  Q reverse", 20, 172, 10, GRAY);
-        DrawText("R reset  1-4 kick  T slow-mo  P pause  C camera  RMB orbit", 20, 188, 10, GRAY);
+        DrawText(params.name.c_str(), 20, 206, 10, LIGHTGRAY);
+        DrawText("W/S throttle-brake  A/D steer  SPACE handbrake", 20, 224, 10, GRAY);
+        DrawText("E/Q gear up-down (auto: Q stopped = R)  M auto/manual", 20, 238, 10, GRAY);
+        DrawText("R reset  1-4 kick  T slow-mo  P pause  C camera", 20, 252, 10, GRAY);
 
         drawChart(telemetry, sw - 420, 10, 410, 120, 0.25f);
         drawFrictionCircles(car, sw - 240, 140);

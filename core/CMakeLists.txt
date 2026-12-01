@@ -3,6 +3,7 @@ add_library(drivecore
     src/Suspension.cpp
     src/Tire.cpp
     src/Wheel.cpp
+    src/Drivetrain.cpp
     src/Vehicle.cpp
     src/Simulation.cpp
 )

@@ -1,0 +1,15 @@
+{
+  "type": "engine",
+  "name": "2.0 L inline-4, naturally aspirated",
+  "description": "Typical road-car engine: ~200 N·m at 4000 rpm, ~113 kW (152 hp) at 6000 rpm.",
+  "inertia_kgm2": 0.18,
+  "idle_rpm": 850,
+  "redline_rpm": 6800,
+  "torque_curve_rpm_nm": [
+    [1000, 150], [2000, 175], [3000, 190], [4000, 200],
+    [5000, 195], [6000, 180], [6800, 160], [7200, 140]
+  ],
+  "motoring_curve_rpm_nm": [
+    [0, -10], [1000, -15], [3000, -25], [5000, -38], [7000, -55]
+  ]
+}

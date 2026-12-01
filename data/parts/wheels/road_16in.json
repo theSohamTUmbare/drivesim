@@ -1,0 +1,6 @@
+{
+  "type": "wheel",
+  "name": "16-inch road wheel with 205/55 tire",
+  "radius_m": 0.32,
+  "spin_inertia_kgm2": 1.1
+}

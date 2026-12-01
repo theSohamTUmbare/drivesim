@@ -17,7 +17,7 @@ struct WheelState {
     double spinAngle = 0.0;  // rad, for drawing
     // Inputs for this step (set by the vehicle)
     double steerAngle = 0.0;  // rad, + = left
-    double driveTorque = 0.0; // N·m from the drivetrain
+    double driveTorque = 0.0; // N·m delivered by the drivetrain last step (telemetry)
     double brakeTorque = 0.0; // N·m capacity (always opposes spin)
     // Contact patch kinematics, tire frame
     double vLong = 0.0; // m/s along wheel heading
@@ -41,8 +41,12 @@ public:
     Wheel() = default;
     Wheel(const SuspensionParams& sp, const WheelParams& wp);
 
-    // Suspension first (gives the load), then tire forces, then spin integration.
-    void step(RigidBody& body, const Ground& ground, double dt);
+    // Suspension first (gives the load), then tire forces on the body.
+    // Spin is integrated afterwards by the Drivetrain, which couples every
+    // rotating part (engine, clutch, diff, brakes) in one solve.
+    void updateForces(RigidBody& body, const Ground& ground, double dt);
+    // After the drivetrain solve: spin angle for drawing, lock flag.
+    void finishSpin(double dt);
     void reset();
 
     double radius() const { return suspension.params.wheelRadius; }
@@ -58,7 +62,6 @@ public:
 
 private:
     void updateTire(RigidBody& body, double dt);
-    void integrateSpin(double dt);
 
     TireModel m_tire;
 };

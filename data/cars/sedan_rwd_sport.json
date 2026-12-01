@@ -1,0 +1,31 @@
+{
+  "type": "car",
+  "name": "Sedan (RWD) sport pack",
+  "description": "Same car with a limited-slip diff, stiffer rear springs and grippier tires - built from the same parts, with overrides.",
+  "chassis": {
+    "mass_kg": 1400,
+    "size_m": [4.5, 1.4, 1.8],
+    "wheelbase_m": 2.70,
+    "track_front_m": 1.56,
+    "track_rear_m": 1.56,
+    "cg_to_front_axle_m": 1.35,
+    "suspension_mount_height_m": 0.05,
+    "drag_area_m2": 0.68
+  },
+  "steering": {
+    "max_angle_deg": 31.5,
+    "ackermann": 1.0
+  },
+  "drive_layout": "rwd",
+  "engine": "engines/i4_2l_na",
+  "clutch": "clutches/single_plate_350",
+  "gearbox": "gearboxes/6mt_road",
+  "differential": "differentials/clutch_lsd_3_90",
+  "brakes": "brakes/sedan_road",
+  "suspension_front": { "base": "suspensions/sedan_front", "spring_rate_n_per_m": 36000 },
+  "suspension_rear": { "base": "suspensions/sedan_rear", "spring_rate_n_per_m": 36000, "damper_rebound_n_s_per_m": 2900 },
+  "wheel_front": "wheels/road_16in",
+  "wheel_rear": "wheels/road_16in",
+  "tires_front": { "base": "tires/touring_road", "mu_long": 1.15, "mu_lat": 1.10, "peak_slip_angle_deg": 8.0 },
+  "tires_rear": { "base": "tires/touring_road", "mu_long": 1.15, "mu_lat": 1.10, "peak_slip_angle_deg": 8.0 }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "gearbox",
+  "name": "6-speed manual, road ratios",
+  "ratios": [3.36, 2.07, 1.43, 1.10, 0.87, 0.69],
+  "reverse_ratio": 3.20,
+  "shift_time_s": 0.25,
+  "auto_upshift_rpm": 6300,
+  "auto_downshift_rpm": 2500
+}

@@ -1,0 +1,6 @@
+{
+  "type": "differential",
+  "name": "Open differential, 3.90 final drive",
+  "kind": "open",
+  "final_drive_ratio": 3.90
+}

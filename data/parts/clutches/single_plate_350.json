@@ -1,0 +1,5 @@
+{
+  "type": "clutch",
+  "name": "Single-plate dry clutch, 350 N·m",
+  "max_torque_nm": 350
+}

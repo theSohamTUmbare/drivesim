@@ -11,6 +11,10 @@ option(DRIVE_BUILD_VIZ   "Build the raylib debug visualizer" ON)
 # Engine-independent vehicle physics core. No rendering, no engine code.
 add_subdirectory(core)
 
+# Reads car + part files (data/) into the core's parameter structs.
+add_subdirectory(loader)
+set(DRIVE_DATA_DIR "${CMAKE_CURRENT_SOURCE_DIR}/data")
+
 if(DRIVE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)

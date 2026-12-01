@@ -16,11 +16,14 @@ core/            the physics library (no rendering, no engine code)
     Suspension.h raycast spring / damper / bump-stop corner
     Tire.h       Pacejka Magic Formula, combined slip, load sensitivity
     Wheel.h      wheel spin, contact-patch deflection (relaxation length)
-    Vehicle.h    body + 4 wheels, Ackermann steering, brakes, placeholder engine, drag
+    Drivetrain.h engine, clutch, gearbox, differential; one constraint solver for all spinning parts
+    Vehicle.h    body + 4 wheels + drivetrain, Ackermann steering, brakes, drag
     Simulation.h fixed-timestep driver (1 kHz), decoupled from frame rate
-tests/           physics validation: 19 tests against analytic results
-viz/             raylib debug visualizer: drivable, friction circles, telemetry
-docs/            model write-ups (start with docs/tire-model.md)
+loader/          reads car + part files into the core's structs (strict, unit-checked)
+data/            cars/ and parts/: every car is a file that lists its parts
+tests/           validation: 27 tests against analytic results and the part files
+viz/             raylib debug visualizer: drivable, gears, rpm, friction circles, telemetry
+docs/            model write-ups: tire-model.md, parts-and-drivetrain.md
 ```
 
 ## Conventions
@@ -50,7 +53,8 @@ C:\dev\drivesim-build\viz\Release\drive_viz.exe
 | S / ↓ | brake (no ABS: full brake locks the wheels) |
 | A / D | steer |
 | Space | handbrake |
-| Q | toggle reverse |
+| E / Q | gear up / down (automatic: at a standstill Q = Reverse, E = Drive) |
+| M | automatic ↔ manual shifting |
 | R | reset the car |
 | 1–4 | kick a corner upward (FL, FR, RL, RR) |
 | T | toggle 10× slow motion |
@@ -61,14 +65,20 @@ C:\dev\drivesim-build\viz\Release\drive_viz.exe
 The friction circles (right side) show each tire's grip use; the dot turns red
 when that tire is sliding.
 
+Drive a different car: `drive_viz.exe --car data\cars\sedan_rwd_sport.json`.
+Make your own by copying a car file and swapping or overriding parts
+(see [docs/parts-and-drivetrain.md](docs/parts-and-drivetrain.md)).
+
 ## Roadmap
 
 1. ~~Rigid body + integrator~~ ✅
 2. ~~Raycast suspension (spring, bump/rebound damping, bump stop)~~ ✅
 3. ~~Tire model: Pacejka MF, combined slip, load sensitivity, relaxation length~~ ✅
 4. ~~Wheel spin dynamics, Ackermann steering, brakes, rolling resistance, drag~~ ✅
-5. Drivetrain: torque curve → clutch → gearbox → differential (open / LSD) → wheels
-6. Unsprung mass + tire vertical stiffness, anti-roll bars, roll centres, camber, aligning torque
-7. Validation suite against real data (0–100, braking distance, skidpad g)
-8. Heightfield terrain + road surfaces with per-surface grip
-9. R&D: soft-body node-beam chassis
+5. ~~Parts as data files + strict loader~~ ✅
+6. ~~Drivetrain: torque curve → clutch → gearbox → differential (open / LSD / locked), auto gearbox~~ ✅
+7. Unsprung mass + tire vertical stiffness, anti-roll bars, roll centres, camber, aligning torque
+8. Proving ground: skidpad, lane change, braking, dyno; validation against real-car data
+9. Heightfield terrain + road surfaces with per-surface grip
+10. Engine designer: bore, stroke, cams → torque curve; fuel consumption
+11. R&D: soft-body node-beam chassis

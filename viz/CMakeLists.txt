@@ -13,7 +13,8 @@ FetchContent_Declare(
 FetchContent_MakeAvailable(raylib)
 
 add_executable(drive_viz main.cpp)
-target_link_libraries(drive_viz PRIVATE drivecore raylib)
+target_link_libraries(drive_viz PRIVATE drivecore driveload raylib)
+target_compile_definitions(drive_viz PRIVATE DRIVE_DATA_DIR="${DRIVE_DATA_DIR}")
 if(MSVC)
     target_compile_options(drive_viz PRIVATE /W4 /permissive-)
 endif()

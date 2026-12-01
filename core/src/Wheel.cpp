@@ -16,10 +16,17 @@ void Wheel::reset() {
     state.steerAngle = steer;
 }
 
-void Wheel::step(RigidBody& body, const Ground& ground, double dt) {
+void Wheel::updateForces(RigidBody& body, const Ground& ground, double dt) {
     suspension.update(body, ground, dt);
     updateTire(body, dt);
-    integrateSpin(dt);
+}
+
+void Wheel::finishSpin(double dt) {
+    // The solver stops a held wheel to within rounding (~1e-17 rad/s), never
+    // bit-exactly, so "locked" means held by the brake below a tiny threshold.
+    state.locked = state.brakeTorque > 0.0 && std::abs(state.omega) < 1e-6;
+    if (state.locked) state.omega = 0.0;
+    state.spinAngle = std::fmod(state.spinAngle + state.omega * dt, 2.0 * std::numbers::pi);
 }
 
 void Wheel::updateTire(RigidBody& body, double dt) {
@@ -108,28 +115,6 @@ void Wheel::updateTire(RigidBody& body, double dt) {
     // Fy is "+ = left" and `right` points right.
     const Vec3 force = fwd * f.Fx - right * f.Fy;
     body.applyForceAtPoint(force, ss.contactPoint);
-}
-
-void Wheel::integrateSpin(double dt) {
-    const double R = radius();
-    const double I = params.spinInertia;
-
-    // Engine torque spins it up; the road pushes back through the tire.
-    state.omega += (state.driveTorque - state.Fx * R) / I * dt;
-
-    // Brakes + rolling resistance: friction torques that oppose spin but can
-    // never reverse it. If they can stop the wheel this step, it stops (locks).
-    const double resist = state.brakeTorque + params.tire.rollingResistance * state.Fz * R;
-    const double maxDelta = resist / I * dt;
-    if (std::abs(state.omega) <= maxDelta) {
-        state.omega = 0.0;
-        state.locked = state.brakeTorque > 0.0;
-    } else {
-        state.omega -= std::copysign(maxDelta, state.omega);
-        state.locked = false;
-    }
-
-    state.spinAngle = std::fmod(state.spinAngle + state.omega * dt, 2.0 * std::numbers::pi);
 }
 
 } // namespace drive

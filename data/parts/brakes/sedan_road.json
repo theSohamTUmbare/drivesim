@@ -1,0 +1,7 @@
+{
+  "type": "brakes",
+  "name": "Road sedan brakes, no ABS",
+  "front_torque_nm": 3000,
+  "rear_torque_nm": 1800,
+  "handbrake_torque_nm": 2500
+}

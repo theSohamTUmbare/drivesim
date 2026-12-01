@@ -1,6 +1,8 @@
 #pragma once
 #include <array>
+#include <string>
 
+#include "Drivetrain.h"
 #include "Ground.h"
 #include "RigidBody.h"
 #include "Suspension.h"
@@ -15,24 +17,32 @@ struct VehicleInputs {
     double brake = 0.0;     // 0..1
     double handbrake = 0.0; // 0..1
     double steer = 0.0;     // -1..1, + = left
-    bool reverse = false;
+    int shiftRequest = 0;   // +1 up / -1 down this step (consumed by step())
 };
 
+// Everything that defines a car. Filled from part files by the loader
+// (loader/), or from these defaults: the reference test sedan.
 struct VehicleParams {
+    std::string name = "Reference sedan";
+
+    // Chassis
     double mass = 1400.0;              // kg, sprung mass for now
     Vec3 bodySize{4.5, 1.4, 1.8};      // L x H x W, used for inertia + drawing
     Vec3 inertia{};                    // principal moments; zero => solid-box estimate
     double wheelbase = 2.70;           // m
     double trackFront = 1.56;          // m
     double trackRear = 1.56;           // m
+    double cgToFront = 1.35;           // m, CoM to front axle (wheelbase - this = to rear)
     // Suspension top mount Y relative to CoM. +0.05 puts the CoM ~0.51 m above the
     // road at rest: a typical sedan (static stability t/2h ~ 1.5, so it slides
     // long before it could tip). Lower this and you get an SUV that can roll.
     double mountHeight = 0.05;
-    double cgToFront = 1.35;           // m, CoM to front axle (wheelbase - this = to rear)
+
+    // Corners
     SuspensionParams front{};
     SuspensionParams rear{};
-    WheelParams wheel{};
+    WheelParams wheelFront{};
+    WheelParams wheelRear{};
 
     // Steering
     double maxSteerAngle = 0.55;       // rad at the road wheel (~31 degrees)
@@ -43,10 +53,8 @@ struct VehicleParams {
     double brakeTorqueRear = 1800.0;
     double handbrakeTorque = 2500.0;   // rear wheels
 
-    // PLACEHOLDER powertrain until the drivetrain module exists:
-    // rear-wheel drive, constant power with a wheel-torque cap, open-diff split.
-    double maxWheelTorque = 3200.0;    // N·m total at the driven axle
-    double maxPower = 110000.0;        // W
+    // Engine -> clutch -> gearbox -> differential
+    DrivetrainParams drivetrain = defaultDrivetrain();
 
     // Aerodynamics: drag = 0.5 * rho * CdA * v^2
     double dragArea = 0.68;            // Cd * frontal area, m²
@@ -70,11 +78,12 @@ public:
 
     RigidBody body;
     std::array<Wheel, 4> wheels;
+    Drivetrain drivetrain;
     VehicleInputs inputs;
 
 private:
     void applySteering();
-    void applyDriveAndBrakes();
+    void applyBrakes();
 
     VehicleParams m_params;
 };

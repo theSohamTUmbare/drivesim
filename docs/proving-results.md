@@ -6,9 +6,9 @@
 | 80-120 km/h (s) | 6.15 | 6.15 | 6.21 |  |
 | Quarter mile (s) | 16.86 | 16.86 | 16.92 | 16.5 - 17.5 |
 |   trap speed (km/h) | 139 | 139 | 138 |  |
-| 100-0 km/h, full pedal (m) | 47.5 (locked) | 42.1 | 39.2 |  |
-| 100-0 km/h, threshold (m) | 50.4 | 44.7 | 41.2 | 36 - 41 (with ABS) |
-|   mean decel, threshold (g) | 0.78 | 0.88 | 0.96 |  |
+| 100-0 km/h, full pedal (m) | 47.5 (locked) | 40.9 | 38.0 |  |
+| 100-0 km/h, threshold (m) | 50.4 | 43.6 | 40.6 | 36 - 41 (with ABS) |
+|   mean decel, threshold (g) | 0.78 | 0.90 | 0.97 |  |
 | Understeer gradient (deg/g) | 1.95 | 1.95 | 2.02 | 2 - 3 |
 | Skidpad 40 m radius (g) | 0.79 | 0.79 | 0.82 | 0.80 - 0.88 |
 |   speed on skidpad (km/h) | 64 | 64 | 65 |  |

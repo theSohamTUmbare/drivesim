@@ -1220,6 +1220,48 @@ struct SplitGround final : Ground {
     }
 };
 
+// Brake from `kmh` IN GEAR (as when driving: automatic, clutch engaged) with the
+// visualizer's progressive pedal (25 % at once, +1 per s). Returns metres to stop.
+static double stopInGear(double kmh, bool abs, double* worstFalseSlip = nullptr) {
+    VehicleParams p = noAero();
+    p.abs = abs;
+    Vehicle car(p);
+    FlatGround ground;
+    settle(car, ground, 2.0);
+    cruiseInGear(car, kmh / 3.6, 3);
+    car.drivetrain.state.automatic = true;
+    const double x0 = car.body.position.x;
+    double t = 0.0;
+    while (car.forwardSpeed() > 0.05 && t < 15.0) {
+        car.inputs.brake = std::min(1.0, 0.25 + t);
+        car.step(kDt, ground);
+        t += kDt;
+        // The ABS must never believe in slip that isn't there (that holds the brakes off).
+        if (worstFalseSlip && car.forwardSpeed() > 3.0)
+            for (size_t i = 0; i < 4; ++i) {
+                const auto& w = car.wheels[i].state;
+                const double trueSlip = (w.vLong - w.omega * car.wheels[i].radius()) / w.vLong;
+                *worstFalseSlip = std::max(*worstFalseSlip, car.brakes.channels[i].slip - std::max(trueSlip, 0.0));
+            }
+    }
+    return car.body.position.x - x0;
+}
+
+TEST(brakes_bite_hard_from_any_speed_in_gear) {
+    // Regression: the ABS speed estimate once drifted a few km/h high mid-stop, so the
+    // ABS saw slip that wasn't there and held the brakes off: the car just rolled.
+    double falseSlip = 0.0;
+    const double d17 = stopInGear(17.0, true, &falseSlip), d100 = stopInGear(100.0, true, &falseSlip);
+    EXPECT_TRUE(d17 < 2.5);            // ~0.7 g even with the progressive pedal
+    EXPECT_TRUE(d100 < 46.0);          // in gear, with the pedal ramp
+    EXPECT_TRUE(falseSlip < 0.05);     // estimate never more than 5 % above the truth
+    // ABS should match or beat locked wheels from speed, and not be much worse slowly.
+    EXPECT_TRUE(d100 < stopInGear(100.0, false));
+    EXPECT_TRUE(stopInGear(30.0, true) < stopInGear(30.0, false) * 1.1);
+    std::printf("    (in gear, progressive pedal: 17 km/h %.2f m, 100 km/h %.1f m; worst false slip %.1f %%)\n", d17, d100,
+                falseSlip * 100);
+}
+
 TEST(abs_split_grip_stop_is_controllable) {
     // One side on ice, the other on asphalt: braking twists the car toward the grippy
     // side. Real ABS makes that controllable (rear select-low, front yaw-moment build-up

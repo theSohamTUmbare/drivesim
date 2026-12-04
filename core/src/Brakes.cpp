@@ -13,6 +13,9 @@ constexpr double kDumpRate = 8.0;     // pressure share per s released by the ou
 constexpr double kQuickReapply = 8.0;  // per s, as a share of the remembered lock pressure: back up to just under it
 constexpr double kCreepRate = 1.0;     // per s, as a share of the lock pressure: then creeping up to find the limit again
 constexpr double kYawBuildRate = 0.6;  // per s: front left/right pressure difference allowed to grow
+constexpr double kRefMarginMin = 0.02 * kG; // the estimate may fall this much faster than the car,
+constexpr double kRefMarginShare = 0.10;    // plus this share of the car's deceleration (small on snow)
+constexpr double kMinSlipSpeed = 0.7;       // m/s: at low speed a wheel isn't "locking" below this slip speed
 constexpr double kMinSpeed = 1.5;     // m/s: below this ABS hands over and the wheels may stop
 constexpr double kDecelFilter = 0.005; // s, smoothing of the wheel deceleration signal
 } // namespace
@@ -36,10 +39,14 @@ void BrakeSystem::update(double dt, double pedal, double handbrake, double longi
         vw[i] = wheels[i].state.omega * wheels[i].radius();
         vMax = std::max(vMax, vw[i]);
     }
-    // Reference (estimated car) speed: follow the accelerometer, and correct up to the
-    // fastest wheel whenever one runs faster than the estimate. If every wheel starts
-    // to lock together, the estimate keeps following the car, so the slip is seen.
-    m_vRef = (m_p.abs && pedal > 0.0) ? std::max(vMax, m_vRef + longitudinalAccel * dt) : vMax;
+    // Reference (estimated car) speed: follow the FASTEST wheel down, but never faster
+    // than the car's measured deceleration plus a small margin. Freely rolling wheels
+    // pull the estimate straight back to the truth (no lasting offset, which would
+    // make the ABS see slip that isn't there and hold the brakes off); wheels that all
+    // start to lock together can't drag it down with them, so their slip is still seen.
+    const double carDecelNow = std::max(0.0, -longitudinalAccel);
+    const double plausibleDecel = carDecelNow * (1.0 + kRefMarginShare) + kRefMarginMin;
+    m_vRef = (m_p.abs && pedal > 0.0) ? std::max(vMax, m_vRef - plausibleDecel * dt) : vMax;
 
     const double carDecel = -longitudinalAccel;
     for (size_t i = 0; i < 4; ++i) {
@@ -50,11 +57,13 @@ void BrakeSystem::update(double dt, double pedal, double handbrake, double longi
         c.wheelDecel += (raw - c.wheelDecel) * std::min(1.0, dt / kDecelFilter);
         c.prevWheelSpeed = vw[i];
         c.slip = m_vRef > 0.5 ? std::max(0.0, (m_vRef - vw[i]) / m_vRef) : 0.0;
+        // Normalised slip: 1 = at the target. At low speed a small speed difference is a
+        // big percentage, so a minimum slip speed keeps ABS from releasing too early.
+        c.slipLevel = std::max(0.0, m_vRef - vw[i]) / std::max(m_p.absTargetSlip * m_vRef, kMinSlipSpeed);
     }
 
     const bool absOn = m_p.abs && pedal > 0.0 && m_vRef > kMinSpeed;
     const double follow = std::min(1.0, dt / m_p.hydraulicLag);
-    const double lambda = m_p.absTargetSlip;
     const std::array<double, 4> before{channels[0].pressure, channels[1].pressure, channels[2].pressure,
                                        channels[3].pressure};
 
@@ -67,7 +76,7 @@ void BrakeSystem::update(double dt, double pedal, double handbrake, double longi
         switch (c.mode) {
             case AbsMode::Off:
             case AbsMode::Reapply:
-                if (c.slip > lambda || (c.wheelDecel > kWheelDecelTrigger && c.slip > 0.6 * lambda)) {
+                if (c.slipLevel > 1.0 || (c.wheelDecel > kWheelDecelTrigger && c.slipLevel > 0.6)) {
                     c.mode = AbsMode::Dump; // the wheel is starting to lock: remember this pressure
                     c.lockPressure = c.pressure;
                 } else if (c.mode == AbsMode::Off) {
@@ -87,8 +96,8 @@ void BrakeSystem::update(double dt, double pedal, double handbrake, double longi
                 if (c.wheelDecel < 0.0 || c.pressure <= 0.6 * c.lockPressure) c.mode = AbsMode::Hold;
                 break;
             case AbsMode::Hold:
-                if (c.slip < 0.6 * lambda) c.mode = AbsMode::Reapply; // recovered
-                else if (c.slip > 1.5 * lambda || c.wheelDecel > kWheelDecelTrigger) c.mode = AbsMode::Dump; // still going
+                if (c.slipLevel < 0.6) c.mode = AbsMode::Reapply; // recovered
+                else if (c.slipLevel > 1.5 || c.wheelDecel > kWheelDecelTrigger) c.mode = AbsMode::Dump; // still going
                 break;
         }
     }

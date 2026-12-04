@@ -14,7 +14,8 @@ the ABS.
 
 | Real-system feature | How it's modelled |
 |---|---|
-| **Sensors only**, no "true" car speed | The four wheel speeds plus a longitudinal accelerometer (standard with stability control). The car speed is estimated by integrating the accelerometer, corrected up whenever a wheel spins faster than the estimate. |
+| **Sensors only**, no "true" car speed | The four wheel speeds plus a longitudinal accelerometer (standard with stability control). The car speed is estimated from the fastest wheel, but may never fall faster than the measured deceleration (+10 % + 0.02 g). Freely rolling wheels pull it straight back to the truth; wheels that all lock together can't drag it down with them. |
+| **Low-speed slip floor** | A wheel only counts as locking once it is 0.7 m/s slower than the car (or 10 %, whichever is larger), so ABS doesn't release too early at parking speeds. |
 | **Dump / hold / reapply** cycle per wheel | Dump when slip passes the target (10 %), or when the wheel decelerates 1 g faster than the car; hold while it spins back up; reapply when recovered. |
 | **Pressure memory** | Each channel remembers the pressure at which its wheel began to lock. It reapplies quickly to 85 % of that, then creeps up, so the tire hovers near its peak. |
 | **Limited release steps** | A dump releases at most to 60 % of the lock pressure, then holds, so slow-recovering wheels on slippery roads don't lose all their braking. |
@@ -34,17 +35,29 @@ and on snow.
 | Sensors only, fastest-wheel estimate | 21-26 | 10-45 % | 43.1 m | on wet and snow all wheels slip together, so the estimate fell too fast |
 | + accelerometer | 24-29 | 2-4 % | 52.0 m | judged wheel deceleration against a fixed 1.5 g instead of the car's own |
 | + relative deceleration | 21-26 | 3-4 % | 42.9 m | dumped all pressure every cycle |
-| + pressure memory, limited steps, scaled rates | **5-10** | **6-8 %** | **40.6 m** | real-ABS behaviour |
+| + pressure memory, limited steps, scaled rates | 5-10 | 6-8 % | 40.6 m | the speed estimate could only correct upward |
+| + follow-the-fastest-wheel estimate, low-speed floor | **7-9** | **9 %** | **40.0 m** | real-ABS behaviour |
+
+### The "brakes don't bite" bug
+
+In gear, a jolt during an automatic downshift left the speed estimate a few km/h too high,
+and nothing ever corrected it downward. The ABS then calculated 15-23 % slip on wheels that
+were really rolling at 0 %, and held the brake pressure at zero. The pedal was down, the
+car just rolled, and the wheels kept turning. It was found from driving at 17 km/h, then
+reproduced in gear from 100 km/h (still rolling after 63 m). Fixed by following the fastest
+wheel down. A regression test brakes in gear with the progressive pedal and checks the
+estimate never runs more than 5 % above the truth (measured 1.4 %).
 
 ## Results (tested)
 
 | Check | Result | Real ABS |
 |---|---|---|
-| Pulse rate, dry | 10.4 per s | about 5-15 per s |
-| Mean slip held | 6.5 % | near the tire's peak |
-| 100→10 km/h, dry / wet / snow | 41.2 / 57.6 / 156.3 m | scales with 1 / grip |
-| 100→0 km/h, modern sedan | 42.1 m | 36-41 m (our tires are a little conservative) |
-| Locked (no ABS) / human threshold / ABS | 47.5 / 50.4 / 42.1 m | ABS beats both, which is why it is mandatory |
+| Pulse rate, dry | 8.9 per s | about 5-15 per s |
+| Mean slip held | 8.9 % (snow about 23 %) | near the tire's peak (loose surfaces allow more) |
+| 100→10 km/h, dry / wet / snow | 40.0 / 56.1 / 153.3 m | scales with 1 / grip |
+| 100→0 km/h, modern sedan | **40.9 m** | 36-41 m |
+| In gear, progressive pedal: from 17 / 100 km/h | 1.67 m / 42.6 m | |
+| Locked (no ABS) / human threshold / ABS | 47.5 / 50.4 / 40.9 m | ABS beats both, which is why it is mandatory |
 | Full braking + steering at 80 km/h | turns 33° in 1.5 s (locked: 2°) | ABS keeps the car steerable |
 | Split grip (one side on ice) at 80 km/h, driver correcting | 1.3° yaw, 0.3 m drift, ≤ 2.7° steering | controllable (cf. R13-H) |
 

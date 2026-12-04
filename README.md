@@ -25,7 +25,7 @@ loader/          reads car + part files into the core's structs (strict, unit-ch
 world/           generated worlds: hills + a graded winding road with hump, pothole, rough patch
 proving/         proving ground: robot-driven test procedures + drive_proving report tool
 data/            cars/ and parts/: every car is a file that lists its parts
-tests/           validation: 59 tests against analytic results and the part files
+tests/           validation: 60 tests against analytic results and the part files
 viz/             raylib debug visualizer: drivable, gears, rpm, friction circles, telemetry
 docs/            model write-ups: tire-model.md, parts-and-drivetrain.md, suspension.md, proving-ground.md, terrain-and-roads.md, handling-validation.md, brakes-and-abs.md
 ```

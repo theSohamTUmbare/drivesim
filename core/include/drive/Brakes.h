@@ -25,6 +25,7 @@ struct BrakeChannel {
     double prevWheelSpeed = 0.0; // m/s at the tread, last step
     double wheelDecel = 0.0;     // m/s², filtered (+ = slowing)
     double slip = 0.0;           // estimated from the sensors
+    double slipLevel = 0.0;      // slip relative to the target (1 = at it), with a low-speed floor
     double lockPressure = 1.0;   // pressure at which this wheel last started to lock (ABS memory)
 };
 
@@ -32,8 +33,8 @@ struct BrakeChannel {
 //  - pressure follows the pedal through the hydraulics (first-order lag);
 //  - the ABS knows only its sensors: the four wheel speeds and a longitudinal
 //    accelerometer (standard with stability control). It estimates the car's
-//    speed by integrating the accelerometer, corrected up whenever a wheel spins
-//    faster than the estimate (wheels regularly recover during ABS cycles);
+//    speed from the fastest wheel, never letting the estimate fall faster than
+//    the accelerometer's deceleration plus a margin;
 //  - each channel cycles dump (wheel decelerating too hard / slipping) -> hold
 //    (until it spins back up) -> reapply (pressure rebuilt gently);
 //  - the rear axle is controlled "select-low": both rears follow the wheel with
